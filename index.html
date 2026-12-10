@@ -38,6 +38,17 @@ html{overscroll-behavior-y:none}
 .racepreview{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 .racepreview span{background:#fff;border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:14px}
 .racepreview b{color:var(--blue)}
+.catcard.mixed{border-color:var(--blue);background:#f4f6fb}
+.boards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;margin-top:16px}
+.board{background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.board h3{font-size:18px;margin:0 0 6px;display:flex;justify-content:space-between;align-items:baseline}
+.board h3 small{font-family:var(--sans);font-size:12px}
+.board ol{list-style:none;margin:0;padding:0;max-height:300px;overflow:auto}
+.board li{display:grid;grid-template-columns:34px 1fr auto;gap:6px;padding:4px 2px;border-bottom:1px solid var(--line);font-size:14px;font-variant-numeric:tabular-nums}
+.board li b{color:var(--blue);text-align:center}
+.board li.fresh{animation:fresh 1.2s ease-out}
+.board li span small{display:block;color:var(--muted);font-size:12px}
+.slot .rtag{display:inline-block;font-size:11px;font-weight:700;background:var(--blue);color:#fff;border-radius:4px;padding:1px 6px;margin-left:6px;font-style:normal}
 .hidden{display:none!important}
 small{color:var(--muted)}
 kbd{font-family:var(--sans);font-size:.75em;border:1px solid currentColor;border-radius:4px;padding:1px 6px;margin-left:8px;opacity:.85}
@@ -466,6 +477,7 @@ table.data tr:nth-child(even) td{background:#fcf8f2}
           <input type="text" id="rc-search" placeholder="Search name  (press / )" autocomplete="off">
           <select id="rc-house"></select>
           <select id="rc-year"></select>
+          <select id="rc-racef" class="hidden"></select>
           <select id="rc-sort"><option value="first">Sort: first name</option><option value="last">Sort: surname</option></select>
         </div>
         <div class="target-info" id="rc-target"></div>
@@ -474,6 +486,7 @@ table.data tr:nth-child(even) td{background:#fcf8f2}
         <details class="nonfin" id="rc-nonfin" open><summary></summary><div class="list"></div></details>
       </div>
     </div>
+    <div id="rc-boards" class="hidden"></div>
   </div>
 </section>
 
@@ -549,6 +562,7 @@ const RACE_PRESETS = {
 };
 /* Older saved data used fixed race names; they map onto the default settings. */
 const LEGACY_RACES = {'Placing (Y11-Y13 Boys)':'Y11–Y13 Boys', 'Placing (Y11-Y13 Girls)':'Y11–Y13 Girls', 'Placing (y9-y10 Boys)':'Y9–Y10 Boys', 'Placing (y9-y10 Girls)':'Y9–Y10 Girls'};
+const MIXED = 'All races (combined finish)';
 let CATS = [], CAT_LABEL = {}, RACES = [];
 const cloneCfg = c => JSON.parse(JSON.stringify(c));
 function racesFromCfg(cfg){
@@ -567,7 +581,7 @@ function racesFromCfg(cfg){
   return out;
 }
 function applyRaces(){
-  RACES = racesFromCfg(state.raceCfg); CATS = RACES.map(r => r.id); CAT_LABEL = Object.fromEntries(CATS.map(c => [c, c]));
+  RACES = racesFromCfg(state.raceCfg); CATS = RACES.map(r => r.id); CAT_LABEL = Object.fromEntries(CATS.map(c => [c, c])); CAT_LABEL[MIXED] = 'All races together';
   CATS.forEach(c => { if (!state.races[c]) state.races[c] = blankRace(); });
 }
 function setState(st){ state = st; applyRaces(); if (typeof ui !== 'undefined') ui.raceDraft = null; }
@@ -620,7 +634,7 @@ function storageTest(){
   catch(e){ return false; }
 }
 function normaliseFlags(){
-  CATS.forEach(c => race(c).slots.forEach(s => { if (s.flag && ((s.flag.type === 'nf') !== !!s.pupilId)) delete s.flag; }));
+  allRaceIds().forEach(c => race(c).slots.forEach(s => { if (s.flag && ((s.flag.type === 'nf') !== !!s.pupilId)) delete s.flag; }));
 }
 function save(){
   normaliseFlags();
@@ -663,9 +677,26 @@ function log(cat, action, detail){
 }
 
 /* ---------------- domain ---------------- */
-const race = c => state.races[c];
+/* "All races together": one finish list for every race; each race's results are worked out from it. */
+const isMixed = c => c === MIXED;
+const race = c => { if (c === MIXED && !state.races[MIXED]) state.races[MIXED] = blankRace(); return state.races[c]; };
+const allRaceIds = () => state.races[MIXED] ? [...CATS, MIXED] : CATS;
+function combinedHas(c){
+  const R = state.races[MIXED]; if (!R) return false; const pm = pupilById();
+  return R.slots.some(s => s.pupilId && pm[s.pupilId] && pm[s.pupilId].category === c) || Object.keys(R.status).some(id => pm[id] && pm[id].category === c);
+}
+const useCombined = c => !isMixed(c) && !(state.races[c] && state.races[c].slots.length) && combinedHas(c);
+/* Race place of each named slot in the combined list: counted within the pupil's own race, joint-last sharing. */
+function combinedPlaces(){
+  const R = state.races[MIXED], pm = pupilById(), out = {}; if (!R) return out;
+  const timed = {}, total = {};
+  R.slots.forEach(s => { const p = s.pupilId && pm[s.pupilId]; if (p && !s.jointLast) total[p.category] = (total[p.category] || 0) + 1; });
+  R.slots.forEach(s => { const p = s.pupilId && pm[s.pupilId]; if (!p) return; const c = p.category;
+    if (s.jointLast) out[s.sid] = {cat:c, place:(total[c] || 0) + 1, joint:true}; else { timed[c] = (timed[c] || 0) + 1; out[s.sid] = {cat:c, place:timed[c]}; } });
+  return out;
+}
 const pupilById = () => { const m = {}; state.pupils.forEach(p => m[p.id] = p); return m; };
-const pupilsIn = c => state.pupils.filter(p => p.category === c);
+const pupilsIn = c => c === MIXED ? state.pupils.filter(p => CATS.includes(p.category)) : state.pupils.filter(p => p.category === c);
 function finishedSet(c){ return new Set(race(c).slots.map(s => s.pupilId).filter(Boolean)); }
 /* Joint-last slots (finished, no time) always sit at the end and share the first place after the timed finishers. */
 function placeNums(r){ const nj = r.slots.filter(s => !s.jointLast).length; return r.slots.map((s, i) => s.jointLast ? nj + 1 : i + 1); }
@@ -677,7 +708,7 @@ function countsFor(c){
   const awaiting = r.slots.filter(s => !s.pupilId).length, flags = r.slots.filter(s => s.flag).length;
   return {reg, fin, non, awaiting, flags, stops:r.slots.length, remaining: Math.max(0, reg - fin - non)};
 }
-function hasAnyResults(){ return CATS.some(c => race(c).slots.length || Object.keys(race(c).status).length || race(c).startMs); }
+function hasAnyResults(){ return allRaceIds().some(c => race(c).slots.length || Object.keys(race(c).status).length || race(c).startMs); }
 
 /* Age/gender routing, driven by the event's race settings */
 const ageKey = v => norm(v).replace(/^(year|yr)/, 'y');
@@ -1004,7 +1035,7 @@ async function importRegister(file){
         const ok = await modal({title:'Some results would not match', danger:true, okText:'Replace and clear results', input:true, inputLabel:'Type CLEAR to clear all results and load anyway',
           body:problems.slice(0, 8).join('\n') + (problems.length > 8 ? `\n…and ${problems.length - 8} more` : '') + '\n\nKeep the Pupil ID column when editing to keep results. Cancel to fix the file, or clear all results here (export them first).'});
         if (ok !== 'CLEAR') { toast('Register not changed'); return; }
-        CATS.forEach(c => state.races[c] = blankRace());
+        CATS.forEach(c => state.races[c] = blankRace()); delete state.races[MIXED];
       }
     }
     state.pupils = res.pupils; state.registerName = file.name; state.lastIssues = res.issues; state.lastOutside = res.outside; state.lastOutsideAges = res.outsideAges;
@@ -1078,7 +1109,7 @@ function assignPupil(pid){
   const t = Date.now();
   const c = state.station; if (!c || !canRecord(c)) return;
   const r = race(c), p = pupilById()[pid];
-  if (!p || p.category !== c) { toast('That pupil is not in this category'); return; }
+  if (!p || (isMixed(c) ? !CATS.includes(p.category) : p.category !== c)) { toast('That pupil is not in this category'); return; }
   if (finishedSet(c).has(pid)) { toast(`${p.name} already has a place`); return; }
   if (r.status[pid]) { toast(`${p.name} is marked ${r.status[pid].label}. Restore them first.`); return; }
   let s = targetSlot(c), created = false;
@@ -1088,13 +1119,14 @@ function assignPupil(pid){
   s.pupilId = pid; s.assignedMs = t; s.by = state.staff;
   r.undo.push({sid:s.sid, pid, created});
   if (hadFlag) log(c, 'FLAG_FIXED', `Place ${placeOf(c, s.sid)}: "${hadFlag}" fixed by choosing ${p.name} [${p.id}]`);
-  ui.targetSid = null; ui.freshSid = s.sid;
+  ui.targetSid = null; ui.freshSid = s.sid; ui.freshBoard = s.sid;
   const place = placeOf(c, s.sid);
   log(c, created ? 'NAME_NEW_PLACE' : 'NAME_ASSIGNED', `Place ${place}: ${p.name} [${p.id}]` + (created ? (s.source === 'notime' ? ' — no waiting clock stop and timer stopped, so no finish time' : ` — no waiting clock stop, finish time taken from name click ${fmtClock(t)}`) : ` (clock ${fmtClock(s.finishMs)})`));
   save();
   ui.search = ''; $('rc-search').value = '';
   renderRace(true);
-  toast(`Place ${place}: ${p.name}` + (created ? (s.source === 'notime' ? ' (no finish time)' : ' (time from name click)') : ''), 'Undo', undoLast);
+  const cpx = isMixed(c) ? combinedPlaces()[s.sid] : null;
+  toast(`Place ${place}: ${p.name}` + (cpx ? ` (${cpx.cat} ${cpx.place})` : '') + (created ? (s.source === 'notime' ? ' (no finish time)' : ' (time from name click)') : ''), 'Undo', undoLast);
 }
 async function undoLast(){
   const c = state.station; if (!c || !canRecord(c)) return;
@@ -1328,7 +1360,7 @@ function submitBib(){
   const p = n ? bibIndex()[n] : null;
   if (n === 0) s.flag = {type:'missed'};
   else if (!p) s.flag = {type:'unknown', bib:n};
-  else if (p.category !== c) s.flag = {type:'wrong', bib:n, pid:p.id, cat:p.category};
+  else if (isMixed(c) ? !CATS.includes(p.category) : p.category !== c) s.flag = {type:'wrong', bib:n, pid:p.id, cat:p.category || 'no race'};
   else if (finishedSet(c).has(p.id)) s.flag = {type:'dup', bib:n, pid:p.id};
   else {
     if (r.status[p.id]){ prevStatus = r.status[p.id]; delete r.status[p.id]; }
@@ -1336,7 +1368,7 @@ function submitBib(){
     if (prevStatus) s.flag = {type:'nf', bib:n, was:prevStatus.label};
   }
   r.undo.push({sid:s.sid, pid, created, bib:n, flagType:s.flag ? s.flag.type : null, prevStatus});
-  ui.targetSid = null; ui.freshSid = s.sid;
+  ui.targetSid = null; ui.freshSid = s.sid; ui.freshBoard = s.sid;
   const place = placeOf(c, s.sid);
   log(c, s.flag && s.flag.type !== 'nf' ? 'NUMBER_FLAGGED' : 'NUMBER_ENTERED', `Place ${place}: number ${raw}` + (pid ? ` = ${p.name} [${p.id}]` : '') + (s.flag ? ` — ${flagText(s)}` : '') +
     (created ? (s.source === 'notime' ? '; no clock stop waiting and timer stopped, so no finish time' : `; no clock stop waiting, time taken from number entry ${fmtClock(t)}`) : ` (clock ${fmtClock(s.finishMs)})`));
@@ -1384,7 +1416,7 @@ async function flagMenu(c, s){
   const fp = f.pid ? pm[f.pid] : null, choices = [];
   if (f.type === 'nf'){ choices.push(['confirm', `Confirm ${pm[s.pupilId].name} finished (clear "${f.was}")`]); choices.push(['restore', `Put back as ${f.was} and free this place`]); }
   else {
-    if (f.type === 'wrong' && fp && !finishedSet(f.cat).has(fp.id)) choices.push(['movein', `Move ${fp.name} into this race and place them here`]);
+    if (f.type === 'wrong' && fp && CATS.includes(f.cat) && !isMixed(c) && !finishedSet(f.cat).has(fp.id)) choices.push(['movein', `Move ${fp.name} into this race and place them here`]);
     choices.push(['choose', 'Choose the right pupil: tap their name next']);
     choices.push(['clear', s.source === 'clock' ? 'Clear the flag (keep the clock time, waiting for a number)' : 'Clear the flag']);
   }
@@ -1568,16 +1600,17 @@ async function changeCategory(){
 
 /* ---------------- results / export ---------------- */
 function localRows(c){
-  const r = race(c), pm = pupilById(), rows = [];
-  const pns = placeNums(r);
-  r.slots.forEach((s, i) => {
+  const comb = useCombined(c), r = comb ? state.races[MIXED] : race(c), pm = pupilById(), rows = [];
+  const slotsC = comb ? r.slots.filter(s => s.pupilId && pm[s.pupilId] && pm[s.pupilId].category === c) : r.slots;
+  const pns = comb ? (() => { const nj = slotsC.filter(s => !s.jointLast).length; let k = 0; return slotsC.map(s => s.jointLast ? nj + 1 : ++k); })() : placeNums(r);
+  slotsC.forEach((s, i) => {
     const p = s.pupilId ? pm[s.pupilId] : null;
     const run = r.startMs != null && s.finishMs != null && s.finishMs >= r.startMs ? s.finishMs - r.startMs : null;
     rows.push({place:pns[i], bib:p && p.bib ? padBib(p.bib) : (s.flag && s.flag.bib ? padBib(s.flag.bib) : ''), name:p ? p.name : (s.flag ? '(' + flagText(s) + ')' : '(name not entered)'), house:p ? p.house : '', year:p ? p.year : '', gender:p ? p.gender : '', id:p ? p.id : '',
       start:fmtClock(r.startMs), finish:fmtClock(s.finishMs), run:fmtDur(run), runSec:run == null ? null : Math.floor(run / 10) / 100,
       status:p ? 'FINISHED' : 'UNNAMED STOP', source:s.jointLast ? 'No time — joint last' : s.source === 'name' ? 'Name click (no clock stop)' : s.source === 'bib' ? 'Number entry (no clock stop)' : s.source === 'manual' ? 'Manual time entry' : s.source === 'notime' ? 'No time (added after timer stopped)' : 'Clock stop', by:s.by || '', note:s.jointLast ? 'Joint last' : ''});
   });
-  const fin = finishedSet(c);
+  const fin = comb ? new Set(slotsC.map(s => s.pupilId)) : finishedSet(c);
   pupilsIn(c).filter(p => !fin.has(p.id)).sort((a, b) => a.name.localeCompare(b.name)).forEach(p => {
     rows.push({place:null, bib:p.bib ? padBib(p.bib) : '', name:p.name, house:p.house, year:p.year, gender:p.gender, id:p.id, start:fmtClock(r.startMs), finish:'', run:'', runSec:null,
       status:r.status[p.id] ? r.status[p.id].label : 'NOT RECORDED', pts:r.status[p.id] ? r.status[p.id].points : null, note:r.status[p.id] ? r.status[p.id].note || '' : '', source:'', by:''});
@@ -1587,7 +1620,17 @@ function localRows(c){
 function resultsFor(c){
   const imp = state.imported[c];
   if (imp && (state.useImported[c] || !race(c).slots.length)) return {source:'import', file:imp.file, rows:imp.rows};
-  return {source:'local', rows:localRows(c)};
+  return {source:useCombined(c) ? 'combined' : 'local', rows:localRows(c)};
+}
+/* Overall order of the combined finish, for its own export sheet. */
+function combinedSheetRows(){
+  const R = state.races[MIXED]; if (!R || !R.slots.length) return null;
+  const pm = pupilById(), cp = combinedPlaces(), pns = placeNums(R);
+  const head = ['Overall Place','Pupil Name','Race','Race Place','Race Number','Start Time','Finish Time','Running Time','House','Status'];
+  const rows = R.slots.map((s, i) => { const p = s.pupilId ? pm[s.pupilId] : null, run = R.startMs != null && s.finishMs != null && s.finishMs >= R.startMs ? s.finishMs - R.startMs : null;
+    return [pns[i], p ? p.name : (s.flag ? '(' + flagText(s) + ')' : '(name not entered)'), p ? p.category || '' : '', cp[s.sid] ? (cp[s.sid].joint ? '=' : '') + cp[s.sid].place : '', p && p.bib ? padBib(p.bib) : '',
+      fmtClock(R.startMs), fmtClock(s.finishMs), fmtDur(run), p ? p.house : '', p ? 'FINISHED' : 'UNNAMED STOP']; });
+  return [head, ...rows];
 }
 function pointsFor(row){
   if (row.status !== 'FINISHED' || !row.place) return isNonFin(row.status) && row.pts != null ? +row.pts || 0 : 0;
@@ -1603,10 +1646,11 @@ function housePointsTable(){
 }
 function exportWorkbook(cats){
   const sheets = cats.map(c => ({name:c, rows:[EXPORT_HEAD, ...resultsFor(c).rows.map(rowOut)]}));
+  const comb = combinedSheetRows(); if (comb && cats.length === CATS.length) sheets.push({name:'Combined finish', rows:comb});
   const hp = housePointsTable();
   sheets.push({name:'House Points', rows:[['House', ...CATS.map(c => CAT_LABEL[c]), 'Total'], ...hp.map(h => [h.house, ...h.by, h.total]),
     [], ['Points by place: ' + (state.points.scheme.join(', ') || 'none') + '; points per finisher: ' + (state.points.participation || 0)]]});
-  const aud = state.audit.filter(a => cats.length === 4 || !a.cat || cats.includes(a.cat));
+  const aud = state.audit.filter(a => cats.length === CATS.length || !a.cat || cats.includes(a.cat) || (a.cat === MIXED && cats.some(useCombined)));
   sheets.push({name:'Audit Log', rows:[['Time','Staff','Category','Action','Detail'], ...aud.map(a => [fmtStamp(a.ts), a.staff, a.cat, a.action, a.detail])]});
   sheets.push({name:'About', freeze:false, rows:[['Exported from Cross Country Recorder (offline)' + (state.schoolName ? ' — ' + state.schoolName : '')], ['Exported: ' + fmtDate(Date.now()) + ' ' + fmtClock(Date.now())], ['Staff: ' + (state.staff || '(not set)')],
     ['Times are this laptop\'s clock. Finish times come from spacebar clock stops; rows marked "Name click" took the time of the name click.'],
@@ -1615,16 +1659,16 @@ function exportWorkbook(cats){
   return buildXlsx(sheets);
 }
 function exportCategory(c){ download(exportWorkbook([c]), `XC ${CAT_LABEL[c].replace('–','-')} ${fileStamp()}.xlsx`); log(c, 'EXPORT', 'Category exported to .xlsx'); markExported([c]); save(); renderAudit(); }
-function exportAll(){ download(exportWorkbook(CATS), `XC All Results ${fileStamp()}.xlsx`); log('', 'EXPORT', 'All categories exported to .xlsx'); markExported(CATS); save(); renderAudit(); }
+function exportAll(){ download(exportWorkbook(CATS), `XC All Results ${fileStamp()}.xlsx`); log('', 'EXPORT', 'All categories exported to .xlsx'); markExported(allRaceIds()); save(); renderAudit(); }
 /* Track whether each category has changed since it was last exported. */
 const NON_DATA_ACTIONS = ['EXPORT','STATION_CATEGORY','STATION_RELEASED','SOURCE_SWITCH','BACKUP','REGISTER_DOWNLOADED'];
 function markExported(cats){ state.exportedIdx = state.exportedIdx || {}; cats.forEach(c => state.exportedIdx[c] = state.audit.length); }
 function categoryHasData(c){ const r = race(c); return r.slots.length > 0 || Object.keys(r.status).length > 0 || !!state.imported[c]; }
 function unexportedCats(){
   const idx = state.exportedIdx || {};
-  return CATS.filter(c => categoryHasData(c) && (idx[c] == null || state.audit.slice(idx[c]).some(a => a.cat === c && !NON_DATA_ACTIONS.includes(a.action))));
+  return allRaceIds().filter(c => categoryHasData(c) && (idx[c] == null || state.audit.slice(idx[c]).some(a => a.cat === c && !NON_DATA_ACTIONS.includes(a.action))));
 }
-function clockRunning(){ return CATS.some(c => { const r = race(c); return r.startMs && !r.stoppedMs && !r.locked; }); }
+function clockRunning(){ return allRaceIds().some(c => { const r = race(c); return r.startMs && !r.stoppedMs && !r.locked; }); }
 function leaveRisk(){ return clockRunning() || unexportedCats().length > 0 || (!storageOk && hasAnyResults()); }
 async function resetFlow(){
   $('reset-btn').blur();
@@ -1650,7 +1694,7 @@ async function resetFlow(){
   if (how === 'dl') download(new Blob([JSON.stringify(state, null, 1)], {type:'application/json'}), `XC Backup before reset ${fileStamp()}.json`);
   if (scope === 'race'){
     const by = state.staff;
-    CATS.forEach(c => state.races[c] = blankRace());
+    CATS.forEach(c => state.races[c] = blankRace()); delete state.races[MIXED];
     state.imported = {}; state.useImported = {}; state.exportedIdx = {}; state.audit = [];
     log('', 'NEW_RACE', `Results cleared for a new race by ${by || '(not set)'}; ` + (how === 'dl' ? 'backup downloaded' : 'no backup downloaded'));
   } else {
@@ -1824,7 +1868,7 @@ function raceProblems(cfg){
   if (!cfg.ages.length) out.push('Add at least one age category.');
   if (new Set(ids).size !== ids.length) out.push('Two races would have the same name. Rename a group.');
   if (cfg.split && (!cfg.male || !cfg.female || norm(cfg.male) === norm(cfg.female))) out.push('Give the two gender groups different names.');
-  Object.keys(state.races).forEach(c => {
+  Object.keys(state.races).filter(c => c !== MIXED).forEach(c => {
     const r = state.races[c]; const used = new Set([...r.slots.map(x => x.pupilId).filter(Boolean), ...Object.keys(r.status)]);
     if (!(r.slots.length || used.size || r.startMs)) return;
     if (!ids.includes(c)) { out.push(`"${c}" has results recorded and would disappear. Export, then use New race / Reset before changing races.`); return; }
@@ -1886,8 +1930,8 @@ function renderRaceSetup(){
     const before = CATS.slice();
     state.raceCfg = cloneCfg(d); ui.raceDraft = null;
     applyRaces(); rerouteAll();
-    Object.keys(state.races).forEach(c => { if (!CATS.includes(c)){ const r = state.races[c]; if (!r.slots.length && !Object.keys(r.status).length && !r.startMs) delete state.races[c]; } });
-    if (state.station && !CATS.includes(state.station)) state.station = null;
+    Object.keys(state.races).forEach(c => { if (!CATS.includes(c) && c !== MIXED){ const r = state.races[c]; if (!r.slots.length && !Object.keys(r.status).length && !r.startMs) delete state.races[c]; } });
+    if (state.station && !CATS.includes(state.station) && state.station !== MIXED) state.station = null;
     log('', 'RACES_SET', `Races: ${CATS.join('; ')}` + (before.join() !== CATS.join() ? ` (was ${before.join('; ')})` : ''));
     const skippedNow = Object.keys(state.lastOutsideAges || {}).filter(a0 => matchAge(a0));
     save(); render();
@@ -2076,13 +2120,24 @@ window.addEventListener('afterprint', () => { $('print-root').innerHTML = ''; })
 window.addEventListener('resize', () => renderBibPreview());
 
 function renderPicker(){
-  $('picker-cards').innerHTML = CATS.map(c => {
+  const R = state.races[MIXED], all = pupilsIn(MIXED).length;
+  const mixedCard = `<button class="catcard mixed" data-cat="${esc(MIXED)}"><span class="eyebrow">One finish line</span><span class="t">All races together</span>
+      <span class="s">Record every finisher on one list. Each race's places and leaderboards are worked out automatically.</span>
+      <span class="s">${all} pupils · ${R ? R.slots.filter(x => x.pupilId).length + ' recorded · ' + (R.locked ? 'Ended' : R.startMs || R.slots.length ? 'In progress' : 'Not started') : 'Not started'}</span></button>`;
+  $('picker-cards').innerHTML = mixedCard + CATS.map(c => {
     const k = countsFor(c), r = race(c);
+    if (useCombined(c)) { const placed = localRows(c).filter(x => x.status === 'FINISHED').length;
+      return `<button class="catcard" data-cat="${esc(c)}"><span class="eyebrow">${esc(c)}</span><span class="t">${esc(CAT_LABEL[c])}</span><span class="s">${k.reg} pupils · ${placed} placed from the combined finish</span></button>`; }
     const st = r.locked ? 'Ended' : r.startMs || r.slots.length ? 'In progress' : 'Not started';
     return `<button class="catcard" data-cat="${esc(c)}"><span class="eyebrow">${esc(c)}</span><span class="t">${esc(CAT_LABEL[c])}</span>
       <span class="s">${k.reg} pupils · ${k.fin} placed · ${st}</span>${k.reg ? '' : '<span class="s" style="color:var(--danger)">No pupils registered. Load a register in Setup.</span>'}</button>`;
   }).join('');
-  $('picker-cards').querySelectorAll('[data-cat]').forEach(b => b.onclick = () => chooseCategory(b.dataset.cat));
+  $('picker-cards').querySelectorAll('[data-cat]').forEach(b => b.onclick = async () => {
+    const c = b.dataset.cat;
+    if (!isMixed(c) && useCombined(c) && !await modal({title:`${c} is on the combined finish`, body:'Results for this race are being recorded on the All races together list. Recording here as well would start a separate set of results for this race, which then replaces the combined results for it.', okText:'Record here anyway'})) return;
+    if (isMixed(c) && CATS.some(x => race(x).slots.length) && !await modal({title:'Some races already have their own results', body:`${CATS.filter(x => race(x).slots.length).join(', ')} already have results recorded on their own. Those races keep their own results; the combined finish is used only for races without them.`, okText:'Continue'})) return;
+    chooseCategory(c);
+  });
 }
 function renderRace(scrollSlots){
   const c = state.station;
@@ -2122,7 +2177,7 @@ function renderRace(scrollSlots){
   // Slots
   const box = $('rc-slots'); const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
   const tgt = targetSlot(c);
-  const pns = placeNums(r);
+  const pns = placeNums(r), cpl = isMixed(c) ? combinedPlaces() : {};
   box.innerHTML = r.slots.length ? r.slots.map((s, i) => {
     const p = s.pupilId ? pm[s.pupilId] : null;
     const run = r.startMs != null && s.finishMs != null && s.finishMs >= r.startMs ? fmtDur(s.finishMs - r.startMs) : '';
@@ -2130,7 +2185,7 @@ function renderRace(scrollSlots){
     const fl = s.flag ? (['unknown','dup','wrong','missed'].includes(s.flag.type) ? 'flag-bad' : 'flag-warn') : '';
     const cls = ['slot', p ? 'named' : 'await', fl, picked ? 'picked' : '', tgt && tgt.sid === s.sid ? 'target' : '', ui.freshSid === s.sid ? 'fresh' : ''].join(' ');
     return `<div class="${cls}" data-sid="${s.sid}" data-i="${i}" ${p ? `data-pid="${esc(p.id)}"` : ''} ${p && !r.locked && !isTouch() ? 'draggable="true"' : ''}><span>${p && !r.locked ? `<span class="ck">${picked ? '✓' : ''}</span>` : ''}</span><span class="place">${s.jointLast ? '=' : ''}${pns[i]}</span>
-      <span class="nm">${p ? esc(p.name) + (s.source === 'name' ? '<span class="tag" title="No clock stop was waiting; time taken from the name click">name-click time</span>' : s.jointLast ? '<span class="tag" title="Finished with no time; shares last place">joint last</span>' : s.source === 'manual' ? '<span class="tag" title="Finish time typed in manually">manual time</span>' : s.source === 'notime' ? '<span class="tag" title="Added after the timer was stopped">no time</span>' : '') + `<small>${esc([p.bib ? '#' + padBib(p.bib) : '', p.house, p.year, s.flag ? flagText(s) : ''].filter(Boolean).join(' · '))}</small>` : s.flag ? esc(flagText(s)) + `<small>${tgt && tgt.sid === s.sid ? 'Tap the right name, or type the number again' : (isTouch() ? 'Tap to fix, or use ⋯' : 'Click to fix, or use ⋯')}</small>` : (tgt && tgt.sid === s.sid ? (r.mode === 'bib' ? 'Next number goes here' : 'Next name goes here') : (r.mode === 'bib' ? 'Awaiting number' : 'Awaiting name'))}</span>
+      <span class="nm">${p ? esc(p.name) + (s.source === 'name' ? '<span class="tag" title="No clock stop was waiting; time taken from the name click">name-click time</span>' : s.jointLast ? '<span class="tag" title="Finished with no time; shares last place">joint last</span>' : s.source === 'manual' ? '<span class="tag" title="Finish time typed in manually">manual time</span>' : s.source === 'notime' ? '<span class="tag" title="Added after the timer was stopped">no time</span>' : '') + `${cpl[s.sid] ? `<span class="rtag">${esc(cpl[s.sid].cat)} ${cpl[s.sid].joint ? '=' : ''}${cpl[s.sid].place}</span>` : ''}<small>${esc([p.bib ? '#' + padBib(p.bib) : '', p.house, isMixed(c) ? '' : p.year, s.flag ? flagText(s) : ''].filter(Boolean).join(' · '))}</small>` : s.flag ? esc(flagText(s)) + `<small>${tgt && tgt.sid === s.sid ? 'Tap the right name, or type the number again' : (isTouch() ? 'Tap to fix, or use ⋯' : 'Click to fix, or use ⋯')}</small>` : (tgt && tgt.sid === s.sid ? (r.mode === 'bib' ? 'Next number goes here' : 'Next name goes here') : (r.mode === 'bib' ? 'Awaiting number' : 'Awaiting name'))}</span>
       <span class="tm">${fmtClock(s.finishMs)}</span><span class="rn">${run}</span><button class="morebtn" data-more="${s.sid}" aria-label="Options for place ${i + 1}">⋯</button></div>`;
   }).join('') : '<div class="muted" style="padding:16px">No finishers yet. Press the spacebar as each runner crosses the line.</div>';
   ui.freshSid = null;
@@ -2178,6 +2233,8 @@ function renderRace(scrollSlots){
   const houses = [...new Set(all.map(p => p.house).filter(Boolean))].sort(), years = [...new Set(all.map(p => p.year).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, {numeric:true}));
   const sel = (el, label, opts, v) => { const h = `<option value="">${label}</option>` + opts.map(o => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join(''); if (el._h !== h){ el.innerHTML = h; el._h = h; } el.classList.toggle('hidden', !opts.length); };
   sel($('rc-house'), 'All houses', houses, ui.house); sel($('rc-year'), 'All years', years, ui.year);
+  if (isMixed(c)){ sel($('rc-racef'), 'All races', CATS.filter(x => pupilsIn(x).length), ui.racef); $('rc-year').classList.add('hidden'); } else { $('rc-racef').classList.add('hidden'); if (ui.racef) ui.racef = ''; }
+  renderBoards();
   $('rc-sort').value = ui.sort;
   renderTiles();
 
@@ -2212,11 +2269,26 @@ function renderSelbar(){
     $('sel-done').onclick = e => { e.currentTarget.blur(); toggleSelectMode(false); };
   }
 }
+function renderBoards(){
+  const el = $('rc-boards'), c = state.station; if (!el) return;
+  if (!isMixed(c)){ el.classList.add('hidden'); el.innerHTML = ''; return; }
+  const R = race(MIXED), pm = pupilById(), cp = combinedPlaces();
+  const byCat = {}; CATS.forEach(x => byCat[x] = []);
+  R.slots.forEach(s => { const q = cp[s.sid]; if (q && byCat[q.cat]) byCat[q.cat].push({s, q, p:pm[s.pupilId]}); });
+  el.classList.remove('hidden');
+  el.innerHTML = `<div class="card" style="margin:16px 0 0"><h2>Live race leaderboards</h2><p class="muted" style="margin:0">Each race's places, worked out from the combined finish as names go in. Corrections to the finish order update these straight away.</p>
+    <div class="boards">${CATS.filter(x => pupilsIn(x).length).map(x => { const list = byCat[x], reg = pupilsIn(x).length, non = Object.keys(R.status).filter(id => pm[id] && pm[id].category === x).length;
+      return `<div class="board"><h3>${esc(x)} <small>${list.length} of ${reg}${non ? ` · ${non} non-finisher${non === 1 ? '' : 's'}` : ''}</small></h3>
+        <ol>${list.map(({s, q, p}) => { const run = R.startMs != null && s.finishMs != null && s.finishMs >= R.startMs ? fmtDur(s.finishMs - R.startMs) : '';
+          return `<li class="${ui.freshBoard === s.sid ? 'fresh' : ''}"><b>${q.joint ? '=' : ''}${q.place}</b><span>${esc(p.name)}<small>${esc([p.bib ? '#' + padBib(p.bib) : '', p.house].filter(Boolean).join(' · '))}</small></span><span>${run}</span></li>`; }).join('') || '<li><span></span><span class="muted">No finishers yet</span><span></span></li>'}</ol></div>`; }).join('')}</div></div>`;
+  ui.freshBoard = null;
+}
 function filteredRunners(){
   const c = state.station, r = race(c), fin = finishedSet(c), q = norm(ui.search), words = ui.search.toLowerCase().split(/\s+/).filter(Boolean);
   let list = pupilsIn(c).filter(p => !fin.has(p.id) && !r.status[p.id]);
   if (ui.house) list = list.filter(p => p.house === ui.house);
-  if (ui.year) list = list.filter(p => p.year === ui.year);
+  if (ui.year && !isMixed(c)) list = list.filter(p => p.year === ui.year);
+  if (ui.racef && isMixed(c)) list = list.filter(p => p.category === ui.racef);
   if (q) list = list.filter(p => { const n = p.name.toLowerCase(); return words.every(w => n.includes(w)) || norm(p.name).includes(q) || norm(p.id) === q; });
   const key = ui.sort === 'last' ? p => surname(p.name) : p => p.name;
   return list.sort((a, b) => key(a).localeCompare(key(b)));
@@ -2230,7 +2302,7 @@ function renderTiles(){
   else if (!list.length) el.innerHTML = '<div class="allclear" style="font-size:18px">No runners match. Press Esc to clear the search.</div>';
   el.classList.toggle('selecting', !!ui.selectMode);
   if (!k.reg || !k.remaining || !list.length) {}
-  else el.innerHTML = list.map(p => `<div class="tile ${ui.selectMode && ui.sel.has(p.id) ? 'sel' : ''} ${list.length === 1 && ui.search && !ui.selectMode ? 'one' : ''}"><button class="main" data-pid="${esc(p.id)}" ${r.locked ? 'disabled' : ''}>${esc(p.name)}<small>${esc([r.mode === 'bib' && p.bib ? '#' + padBib(p.bib) : '', p.house, p.year, dup[norm(p.name)] > 1 ? 'ID ' + p.id : ''].filter(Boolean).join(' · '))}</small></button><button class="side" data-pm="${esc(p.id)}" aria-label="More options for ${esc(p.name)}" title="DNS / DNF / DSQ">⋯</button></div>`).join('');
+  else el.innerHTML = list.map(p => `<div class="tile ${ui.selectMode && ui.sel.has(p.id) ? 'sel' : ''} ${list.length === 1 && ui.search && !ui.selectMode ? 'one' : ''}"><button class="main" data-pid="${esc(p.id)}" ${r.locked ? 'disabled' : ''}>${esc(p.name)}<small>${esc([r.mode === 'bib' && p.bib ? '#' + padBib(p.bib) : '', p.house, isMixed(c) ? p.category : p.year, dup[norm(p.name)] > 1 ? 'ID ' + p.id : ''].filter(Boolean).join(' · '))}</small></button><button class="side" data-pm="${esc(p.id)}" aria-label="More options for ${esc(p.name)}" title="DNS / DNF / DSQ">⋯</button></div>`).join('');
   el.querySelectorAll('[data-pid]').forEach(b => b.onclick = () => {
     b.blur();
     if (ui.selectMode){ const id = b.dataset.pid; ui.sel.has(id) ? ui.sel.delete(id) : ui.sel.add(id); b.parentElement.classList.toggle('sel', ui.sel.has(id)); renderSelbar(); return; }
@@ -2244,7 +2316,7 @@ function renderDash(){
     const placed = rows.filter(x => x.status === 'FINISHED'), non = rows.filter(x => isNonFin(x.status));
     const nr = rows.filter(x => x.status === 'NOT RECORDED').length, un = rows.filter(x => x.status === 'UNNAMED STOP').length;
     const imp = state.imported[c];
-    const srcTag = res.source === 'import' ? `<span class="src imp">Imported: ${esc(res.file)}</span>` : `<span class="src">This laptop${r.locked ? ' · ended' : r.startMs || r.slots.length ? ' · in progress' : ''}</span>`;
+    const srcTag = res.source === 'combined' ? `<span class="src">From the combined finish</span>` : res.source === 'import' ? `<span class="src imp">Imported: ${esc(res.file)}</span>` : `<span class="src">This laptop${r.locked ? ' · ended' : r.startMs || r.slots.length ? ' · in progress' : ''}</span>`;
     const toggle = imp && r.slots.length ? `<button class="btn small" data-toggle="${esc(c)}">Use ${res.source === 'import' ? 'this laptop\'s results' : 'imported file'}</button>` : '';
     const rmImp = imp ? `<button class="btn small danger" data-rmimp="${esc(c)}">Remove import</button>` : '';
     return `<div class="card dcard"><div class="row" style="justify-content:space-between"><h3>${esc(CAT_LABEL[c])}</h3>${srcTag}</div>
@@ -2370,6 +2442,7 @@ $('rc-search').onkeydown = e => {
 };
 $('rc-house').onchange = e => { ui.house = e.target.value; e.target.blur(); renderTiles(); };
 $('rc-year').onchange = e => { ui.year = e.target.value; e.target.blur(); renderTiles(); };
+$('rc-racef').onchange = e => { ui.racef = e.target.value; e.target.blur(); renderTiles(); };
 $('rc-sort').onchange = e => { ui.sort = e.target.value; e.target.blur(); renderTiles(); };
 $('imp-btn').onclick = () => $('imp-file').click();
 $('imp-file').onchange = e => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) importStations(fs); };
