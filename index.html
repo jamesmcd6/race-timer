@@ -30,6 +30,14 @@ html{overscroll-behavior-y:none}
 .keypad .k-del{font-size:20px}
 .keypad .k-miss{grid-column:1/-1;height:46px;font-size:15px;font-weight:700;color:#6b3d00;background:#fff3e0;border-color:#f0d9a6}
 .kptoggle{font-size:13px}
+.agechips{display:flex;flex-wrap:wrap;gap:6px}
+.agechip{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);border-radius:999px;padding:4px 10px;background:#fff;font-size:14px;cursor:pointer}
+.agechip input{margin:0}
+.agechip.on{background:var(--info-tint);border-color:var(--blue)}
+.grouprow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid var(--line)}
+.racepreview{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.racepreview span{background:#fff;border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:14px}
+.racepreview b{color:var(--blue)}
 .hidden{display:none!important}
 small{color:var(--muted)}
 kbd{font-family:var(--sans);font-size:.75em;border:1px solid currentColor;border-radius:4px;padding:1px 6px;margin-left:8px;opacity:.85}
@@ -301,6 +309,11 @@ table.data tr:nth-child(even) td{background:#fcf8f2}
 <main>
 <!-- ============ SETUP ============ -->
 <section id="view-setup" class="view">
+  <div class="card">
+    <h2>Races for this event</h2>
+    <p class="muted">List the age categories pupils are entered under, then (optionally) group several into one race and split races into boys and girls. The register's Age Category column must use these same names.</p>
+    <div id="race-setup"></div>
+  </div>
   <div class="grid2">
     <div class="card">
       <h2>Staff on this laptop</h2>
@@ -329,7 +342,7 @@ table.data tr:nth-child(even) td{background:#fcf8f2}
 
   <div class="card">
     <h2>Pupil register</h2>
-    <p class="muted">Download the template, fill in one row per pupil, then load it here. You can load the whole school in one file: pupils in Year 1 to Year 8 are skipped automatically. To bulk edit or add pupils, download the current register, change it, and load it again. The file is read on this laptop only and is never uploaded anywhere.</p>
+    <p class="muted">Download the template, fill in one row per pupil, then load it here. You can load the whole school in one file: pupils whose age category is not one of this event's races are skipped automatically. To bulk edit or add pupils, download the current register, change it, and load it again. The file is read on this laptop only and is never uploaded anywhere.</p>
     <div class="row" style="margin-bottom:12px">
       <button class="btn gold" id="tpl-dl">Download blank template (.xlsx)</button>
       <button class="btn gold" id="tpl-cur">Download current register to edit (.xlsx)</button>
@@ -369,7 +382,7 @@ table.data tr:nth-child(even) td{background:#fcf8f2}
       <div class="row">
         <input type="text" id="add-name" placeholder="Pupil name" style="flex:2;min-width:180px">
         <select id="add-gender"><option value="">Gender</option><option>Boy</option><option>Girl</option></select>
-        <input type="text" id="add-year" placeholder="Year (e.g. Y10)" style="width:130px">
+        <input type="text" id="add-year" placeholder="Age category" style="width:150px">
         <input type="text" id="add-house" placeholder="House" style="width:130px">
         <button class="btn primary" id="add-go">Add</button>
       </div>
@@ -527,10 +540,37 @@ table.data tr:nth-child(even) td{background:#fcf8f2}
    No libraries, no network. Data lives in this browser's localStorage.
    ================================================================== */
 
-const CATS = ['Placing (Y11-Y13 Boys)','Placing (Y11-Y13 Girls)','Placing (y9-y10 Boys)','Placing (y9-y10 Girls)'];
-const CAT_LABEL = {
-  'Placing (Y11-Y13 Boys)':'Y11–Y13 Boys','Placing (Y11-Y13 Girls)':'Y11–Y13 Girls',
-  'Placing (y9-y10 Boys)':'Y9–Y10 Boys','Placing (y9-y10 Girls)':'Y9–Y10 Girls'};
+/* Races are built from the event's race settings: age categories, optional groups, optional boys/girls split. */
+const DEFAULT_RACECFG = {ages:['Y9','Y10','Y11','Y12','Y13'], groups:[{name:'Y9–Y10', ages:['Y9','Y10']}, {name:'Y11–Y13', ages:['Y11','Y12','Y13']}], split:true, male:'Boys', female:'Girls'};
+const RACE_PRESETS = {
+  years2: {ages:['Y9','Y10','Y11','Y12','Y13'], groups:[{name:'Y9–Y10', ages:['Y9','Y10']}, {name:'Y11–Y13', ages:['Y11','Y12','Y13']}], split:true, male:'Boys', female:'Girls'},
+  under:  {ages:['U9','U11','U13','U15','U17'], groups:[], split:true, male:'Boys', female:'Girls'},
+  years:  {ages:['Y1','Y2','Y3','Y4','Y5','Y6','Y7','Y8','Y9','Y10','Y11','Y12','Y13'], groups:[], split:true, male:'Boys', female:'Girls'},
+};
+/* Older saved data used fixed race names; they map onto the default settings. */
+const LEGACY_RACES = {'Placing (Y11-Y13 Boys)':'Y11–Y13 Boys', 'Placing (Y11-Y13 Girls)':'Y11–Y13 Girls', 'Placing (y9-y10 Boys)':'Y9–Y10 Boys', 'Placing (y9-y10 Girls)':'Y9–Y10 Girls'};
+let CATS = [], CAT_LABEL = {}, RACES = [];
+const cloneCfg = c => JSON.parse(JSON.stringify(c));
+function racesFromCfg(cfg){
+  const units = [];
+  (cfg.ages || []).forEach(a => {
+    const g = (cfg.groups || []).find(x => x.ages.includes(a) && x.name);
+    if (g){ if (!units.includes(g)) units.push(g); }
+    else units.push({name:a, ages:[a]});
+  });
+  const out = [];
+  units.forEach(u => {
+    const ages = u.ages.filter(a => cfg.ages.includes(a));
+    if (cfg.split){ out.push({id:`${u.name} ${cfg.male}`, ages, g:'M'}); out.push({id:`${u.name} ${cfg.female}`, ages, g:'F'}); }
+    else out.push({id:u.name, ages, g:null});
+  });
+  return out;
+}
+function applyRaces(){
+  RACES = racesFromCfg(state.raceCfg); CATS = RACES.map(r => r.id); CAT_LABEL = Object.fromEntries(CATS.map(c => [c, c]));
+  CATS.forEach(c => { if (!state.races[c]) state.races[c] = blankRace(); });
+}
+function setState(st){ state = st; applyRaces(); if (typeof ui !== 'undefined') ui.raceDraft = null; }
 const STORE_KEY = 'xc-recorder-v1';
 const DEFAULT_NF = [
   {label:'Absent', points:0}, {label:'Off Games - Helper', points:1}, {label:'Medical issue in race', points:1},
@@ -565,13 +605,13 @@ function surname(n){ const p = String(n).trim().split(/\s+/); return p[p.length-
 /* ---------------- state ---------------- */
 function blankRace(){ return {startMs:null, stoppedMs:null, locked:false, endedMs:null, slots:[], status:{}, undo:[], mode:'name'}; }
 function blankState(){
-  const races = {}; CATS.forEach(c => races[c] = blankRace());
-  return {version:1, staff:'', station:null, pupils:[], races,
+  return {version:1, staff:'', station:null, pupils:[], races:{}, raceCfg:cloneCfg(DEFAULT_RACECFG),
           points:{scheme:[10,8,6,5,4,3,2,1], participation:0},
           audit:[], imported:{}, useImported:{}, beep:false, registerName:'', schoolName:'', nfTypes:DEFAULT_NF.map(t => ({...t})),
           bibCfg:{spares:{}, ranges:{}, title:'', layout:'full', showName:false, scope:'all', scopeRace:'', scopeTeam:'', blankFrom:'', blankTo:'', order:'race'}, teams:{}, logo:''};
 }
 let state = blankState();
+applyRaces();
 let storageOk = true;
 const ui = {bibBuf:'', view:'setup', targetSid:null, search:'', house:'', year:'', sort:'first', freshSid:null, selectMode:false, sel:new Set(), slotSel:new Set(), lastSlotIdx:null, dragPids:null};
 
@@ -593,18 +633,29 @@ function load(){
   if (!storageOk) return;
   try {
     const raw = localStorage.getItem(STORE_KEY);
-    if (raw) state = upgrade(JSON.parse(raw));
+    if (raw) setState(upgrade(JSON.parse(raw)));
   } catch(e){ console.error(e); }
 }
 function upgrade(s){
   const b = blankState();
   const out = Object.assign(b, s || {});
-  CATS.forEach(c => { out.races[c] = Object.assign(blankRace(), (s && s.races && s.races[c]) || {}); });
+  if (!s || !s.raceCfg || !Array.isArray(s.raceCfg.ages)){
+    out.raceCfg = cloneCfg(DEFAULT_RACECFG);
+    const mv = k => LEGACY_RACES[k] || k, mvObj = o => o ? Object.fromEntries(Object.entries(o).map(([k, v]) => [mv(k), v])) : o;
+    out.races = mvObj(out.races || {}); (out.pupils || []).forEach(p => { p.category = mv(p.category); });
+    out.imported = mvObj(out.imported || {}); out.useImported = mvObj(out.useImported || {});
+    if (out.station) out.station = mv(out.station);
+    (out.audit || []).forEach(a => { if (a.cat) a.cat = mv(a.cat); });
+    if (s && s.bibCfg){ s.bibCfg.ranges = mvObj(s.bibCfg.ranges || {}); s.bibCfg.spares = mvObj(s.bibCfg.spares || {}); if (s.bibCfg.scopeRace) s.bibCfg.scopeRace = mv(s.bibCfg.scopeRace); }
+  }
+  out.races = out.races || {};
+  racesFromCfg(out.raceCfg).forEach(r0 => { out.races[r0.id] = Object.assign(blankRace(), out.races[r0.id] || {}); });
+  Object.keys(out.races).forEach(c => { out.races[c] = Object.assign(blankRace(), out.races[c]); });
   delete out.practice;
   out.bibCfg = Object.assign(b.bibCfg, (s && s.bibCfg) || {}); out.teams = (s && s.teams) || {}; out.logo = (s && s.logo) || '';
   out.points = Object.assign(b.points, (s && s.points) || {});
   if (!Array.isArray(out.nfTypes) || !out.nfTypes.length) out.nfTypes = DEFAULT_NF.map(t => ({...t}));
-  CATS.forEach(c => { const st = out.races[c].status; Object.keys(st).forEach(id => { if (typeof st[id] === 'string') st[id] = {label:OLD_CODES[st[id]] || st[id], points:0, note:''}; }); });
+  Object.keys(out.races).forEach(c => { const st = out.races[c].status; Object.keys(st).forEach(id => { if (typeof st[id] === 'string') st[id] = {label:OLD_CODES[st[id]] || st[id], points:0, note:''}; }); });
   return out;
 }
 function log(cat, action, detail){
@@ -628,35 +679,44 @@ function countsFor(c){
 }
 function hasAnyResults(){ return CATS.some(c => race(c).slots.length || Object.keys(race(c).status).length || race(c).startMs); }
 
-/* Year/gender routing */
-function yearBand(v){
-  const s = norm(v);
-  if (/^(y|yr|year)?(9|10)$/.test(s) || ['y9y10','y910'].includes(s)) return 'y9-y10';
-  if (/^(y|yr|year)?(11|12|13)$/.test(s) || ['y11y13','y1113'].includes(s)) return 'Y11-Y13';
-  return null;
-}
-function isOtherYear(v){
-  const s = norm(v);
-  return /^(y|yr|year)?[1-8]$/.test(s);
+/* Age/gender routing, driven by the event's race settings */
+const ageKey = v => norm(v).replace(/^(year|yr)/, 'y');
+function matchAge(v, cfg){
+  cfg = cfg || state.raceCfg; const k = ageKey(v); if (!k) return null;
+  let a = cfg.ages.find(x => ageKey(x) === k); if (a) return a;
+  if (/^\d+$/.test(k)) a = cfg.ages.find(x => ageKey(x) === 'y' + k);
+  return a || null;
 }
 function genderBand(v){
-  const s = norm(v);
-  if (['m','male','boy','boys','b'].includes(s)) return 'Boys';
-  if (['f','female','girl','girls','g'].includes(s)) return 'Girls';
+  const s = norm(v), cfg = state.raceCfg || DEFAULT_RACECFG;
+  if (['m','male','boy','boys','b','man','men'].includes(s) || (cfg.male && s === norm(cfg.male))) return 'Boys';
+  if (['f','female','girl','girls','g','woman','women'].includes(s) || (cfg.female && s === norm(cfg.female))) return 'Girls';
   return null;
 }
-function catFromText(v){
-  const s = norm(v).replace(/^placing/, '');
+function catFromText(v, cats){
+  cats = cats || CATS;
+  const s = norm(LEGACY_RACES[String(v).trim()] || v).replace(/^placing/, '');
   if (!s) return null;
-  return CATS.find(c => norm(c).replace(/^placing/, '') === s) || null;
+  return cats.find(c => norm(c).replace(/^placing/, '') === s) || null;
 }
-function routeCategory(gender, year, catText){
-  if (catText) { const c = catFromText(catText); if (c) return {cat:c}; return {err:`Category "${catText}" is not one of the four race categories`}; }
-  const g = genderBand(gender), y = yearBand(year);
-  if (!g && !y) return {err:`Gender "${gender || ''}" and year "${year || ''}" not recognised`};
-  if (!g) return {err:`Gender "${gender || ''}" not recognised (use Boy or Girl)`};
-  if (!y) return {err:`Year "${year || ''}" not recognised (use Year 1 to Year 13, e.g. Y9)`};
-  return {cat:`Placing (${y} ${g})`};
+function routeWith(cfg, races, gender, age, catText){
+  if (catText){ const c = catFromText(catText, races.map(r => r.id)); if (c) return {cat:c, age:matchAge(age, cfg) || String(age || '').trim()}; return {err:`Race "${catText}" is not one of this event's races`}; }
+  if (!String(age || '').trim()) return {err:'No age category'};
+  const a = matchAge(age, cfg);
+  if (!a) return {outside:true, age:String(age).trim()};
+  let g = null;
+  if (cfg.split){ g = genderBand(gender); if (!g) return {err:`Gender "${gender || ''}" not recognised (use ${cfg.male} or ${cfg.female}, or M or F)`}; }
+  const r0 = races.find(r => r.ages.includes(a) && (!cfg.split || r.g === (g === 'Boys' ? 'M' : 'F')));
+  return r0 ? {cat:r0.id, age:a} : {err:'No race for this pupil'};
+}
+function routeCategory(gender, age, catText){ return routeWith(state.raceCfg, RACES, gender, age, catText); }
+/* Re-route every pupil after the race settings change; pupils outside every race keep their details but are not raced. */
+function rerouteAll(){
+  state.pupils.forEach(p => {
+    if (p.override && CATS.includes(p.category)) return;
+    const rt = routeCategory(p.gender, p.year, '');
+    p.category = rt.cat || null; if (rt.age && !rt.outside) p.year = rt.age;
+  });
 }
 
 /* ---------------- ZIP + XLSX (no libraries) ---------------- */
@@ -856,7 +916,7 @@ const HMAP = {
   first:['firstname','forename','givenname','preferredname'],
   last:['surname','lastname','familyname'],
   gender:['gender','sex','boygirl','mf'],
-  year:['yeargroup','year','agecategory','agegroup','yr','form'],
+  year:['agecategory','yeargroup','year','agegroup','age','yr','form'],
   house:['house'],
   id:['pupilid','id','studentid','pupilnumber','admissionno','admissionnumber','idnumber'],
   category:['category','racecategory','race','placingsheet','sheet'],
@@ -872,15 +932,19 @@ function parseRegister(sheets){
   for (const sh of order){
     for (let r = 0; r < Math.min(15, sh.rows.length); r++){
       const m = mapHeaders(sh.rows[r] || []);
-      if ((m.name != null || m.first != null) && (m.gender != null || m.category != null)) { best = {sh, r, m}; break; }
+      if ((m.name != null || m.first != null) && (m.year != null || m.category != null)) { best = {sh, r, m}; break; }
     }
     if (best) break;
   }
-  if (!best) throw new Error('Could not find a header row with "Pupil Name" and "Gender" columns. Please use the template.');
+  if (!best) throw new Error('Could not find a header row with "Pupil Name" and "Age Category" columns. Please use the template.');
   const {sh, r, m} = best;
   const pupils = [], issues = [], seenIds = new Set(), seenBibs = new Map();
   const reserved = new Set(state.pupils.map(p => String(p.id).toLowerCase()));
-  let autoN = 1, outside = 0;
+  let autoN = 1, outside = 0; const outsideAges = {};
+  /* Pupils without an ID keep the ID they already have here, matched by name + age category (only when the match is unique). */
+  const keyOf = (n, a) => norm(n) + '|' + ageKey(a), prevByKey = {}, keyCount = {};
+  state.pupils.forEach(p => { const k = keyOf(p.name, p.year); keyCount[k] = (keyCount[k] || 0) + 1; prevByKey[k] = p.id; });
+  const reusedIds = new Set();
   for (let i = r + 1; i < sh.rows.length; i++){
     const row = sh.rows[i] || []; const g = k => m[k] != null ? String(row[m[k]] ?? '').trim() : '';
     let name = g('name'); if (!name) name = [g('first'), g('last')].filter(Boolean).join(' ');
@@ -888,13 +952,15 @@ function parseRegister(sheets){
     if (!name && !row.some(v => String(v).trim())) continue;
     const line = `Row ${i + 1}`;
     if (!name){ issues.push(`${line}: no pupil name`); continue; }
-    if (!g('category') && isOtherYear(g('year'))){ outside++; continue; }
     const rt = routeCategory(g('gender'), g('year'), g('category'));
+    if (rt.outside){ outside++; outsideAges[rt.age] = (outsideAges[rt.age] || 0) + 1; continue; }
     if (rt.err){ issues.push(`${line} (${name}): ${rt.err}`); continue; }
     let id = g('id');
+    if (!id){ const k = keyOf(name, rt.age || g('year')); if (keyCount[k] === 1 && !reusedIds.has(prevByKey[k]) && !seenIds.has(prevByKey[k].toLowerCase())){ id = prevByKey[k]; reusedIds.add(id); } }
     if (id && seenIds.has(id.toLowerCase())){ issues.push(`${line} (${name}): Pupil ID "${id}" is used more than once`); continue; }
-    pupils.push({id, name, gender:genderBand(g('gender')) === 'Girls' ? 'Girl' : genderBand(g('gender')) === 'Boys' ? 'Boy' : (rt.cat.includes('Girls') ? 'Girl' : 'Boy'),
-                 year:g('year'), house:g('house'), category:rt.cat, bib:null});
+    const gb = genderBand(g('gender'));
+    pupils.push({id, name, gender:gb === 'Girls' ? 'Girl' : gb === 'Boys' ? 'Boy' : '',
+                 year:rt.age || g('year'), house:g('house'), category:rt.cat, bib:null, override:!!g('category')});
     if (id) seenIds.add(id.toLowerCase());
     const bibRaw = g('bib').replace(/^[A-Za-z]+\s*/, '');
     if (bibRaw){
@@ -905,7 +971,7 @@ function parseRegister(sheets){
     }
   }
   pupils.forEach(p => { if (!p.id){ let c; do { c = 'XC' + pad(autoN++, 3); } while (seenIds.has(c.toLowerCase()) || reserved.has(c.toLowerCase())); p.id = c; seenIds.add(c.toLowerCase()); } });
-  return {pupils, issues, outside, sheet:sh.name};
+  return {pupils, issues, outside, outsideAges, sheet:sh.name};
 }
 function duplicateNames(){
   const out = []; CATS.forEach(c => { const seen = {}; pupilsIn(c).forEach(p => { const k = norm(p.name); (seen[k] = seen[k] || []).push(p); });
@@ -941,36 +1007,36 @@ async function importRegister(file){
         CATS.forEach(c => state.races[c] = blankRace());
       }
     }
-    state.pupils = res.pupils; state.registerName = file.name; state.lastIssues = res.issues; state.lastOutside = res.outside;
-    log('', 'REGISTER_LOADED', `${file.name}: ${res.pupils.length} pupils, ${res.outside} outside Y9–Y13 skipped, ${res.issues.length} rows need attention`);
+    state.pupils = res.pupils; state.registerName = file.name; state.lastIssues = res.issues; state.lastOutside = res.outside; state.lastOutsideAges = res.outsideAges;
+    log('', 'REGISTER_LOADED', `${file.name}: ${res.pupils.length} pupils, ${res.outside} not in any race skipped, ${res.issues.length} rows need attention`);
     save(); render();
-    toast(`Loaded ${res.pupils.length} pupils` + (res.outside ? `, ${res.outside} outside Y9–Y13 skipped` : '') + (res.issues.length ? `, ${res.issues.length} rows need attention` : ''));
+    toast(`Loaded ${res.pupils.length} pupils` + (res.outside ? `, ${res.outside} not in any race skipped` : '') + (res.issues.length ? `, ${res.issues.length} rows need attention` : ''));
   } catch(e){ console.error(e); await modal({title:'Could not load the register', body:e.message || String(e), okText:'OK', cancel:false}); }
 }
 
 function templateXlsx(withPupils){
-  const head = ['Pupil Name','Gender','Year Group','House','Pupil ID (optional)','Race Number (optional)','Category (optional)'];
+  const head = ['Pupil Name','Gender','Age Category','House','Pupil ID (optional)','Race Number (optional)','Race (optional)'];
   const rows = [head];
   if (withPupils) [...state.pupils].sort((a, b) => CATS.indexOf(a.category) - CATS.indexOf(b.category) || a.house.localeCompare(b.house) || a.name.localeCompare(b.name))
-    .forEach(p => { const auto = routeCategory(p.gender, p.year, ''); rows.push([p.name, p.gender, p.year, p.house, p.id, p.bib || '', auto.cat === p.category ? '' : p.category]); });
+    .forEach(p => { const auto = routeCategory(p.gender, p.year, ''); rows.push([p.name, p.gender, p.year, p.house, p.id, p.bib || '', auto.cat === p.category || !p.category ? '' : p.category]); });
   const sheets = [
     {name:'Pupils', rows, widths:[30,10,14,18,20,22,26]},
     {name:'Instructions', header:true, freeze:false, widths:[110], rows:[
       ['How to fill in the Pupils sheet'],
       ['One row per pupil. Keep the header row exactly as it is.'],
       ['Pupil Name: as you want it to appear on the recording screen, e.g. Jane Doe.'],
-      ['Gender: Boy or Girl (M and F also work).'],
-      ['Year Group: Year 1 to Year 13, written as Y9, Year 9 or 9. Only Y9 to Y13 race; Y1 to Y8 rows are skipped automatically.'],
-      ['   Y9 and Y10 go to the y9-y10 race. Y11 to Y13 go to the Y11-Y13 race.'],
+      [state.raceCfg.split ? `Gender: ${state.raceCfg.male} or ${state.raceCfg.female} (M, F, Boy and Girl also work).` : 'Gender (optional): races are mixed, so this can be left blank.'],
+      [`Age Category: one of ${state.raceCfg.ages.join(', ')}.` + (state.raceCfg.ages.some(a => /^y\d+$/i.test(a)) ? ' Year groups can also be written as 9 or Year 9.' : '')],
+      ...RACES.map(r0 => [`   ${r0.ages.join(' + ')}${r0.g ? (r0.g === 'M' ? ' ' + state.raceCfg.male : ' ' + state.raceCfg.female) : ''} race in: ${r0.id}`]),
       ['House: the pupil\'s house, used for house points.'],
       ['Pupil ID (optional): any unique code. If left blank, the app creates one (XC001, XC002...).'],
       ['Race Number (optional): leave blank and use "Assign race numbers" in the app, or type numbers (1 to 9999, each used once) to match bibs already printed.'],
-      ['Category (optional): only fill this to override the automatic choice. Use one of:'],
+      ['Race (optional): only fill this to override the automatic choice. Use one of:'],
       ...CATS.map(c => ['   ' + c]),
-      ['Whole school: you can include every pupil in Year 1 to Year 13. Rows for Y1 to Y8 are skipped automatically.'],
+      ['Whole school: you can include every pupil. Pupils whose Age Category is not listed above are skipped automatically.'],
       ['Editing an existing register: keep each pupil\'s Pupil ID unchanged so results already recorded stay linked. New pupils can leave it blank.'],
       ['Save the file, then use "Load register" in the app. The file never leaves the laptop.'],
-      ['Example rows (do not copy into the Pupils sheet): Jane Doe | Girl | Y10 | Example House'],
+      [`Example row (do not copy into the Pupils sheet): Jane Doe | Girl | ${state.raceCfg.ages[0] || 'Y9'} | Example House`],
     ]},
   ];
   download(buildXlsx(sheets), withPupils ? `Cross Country Register ${fileStamp()}.xlsx` : 'Cross Country Register Template.xlsx');
@@ -1589,7 +1655,7 @@ async function resetFlow(){
     log('', 'NEW_RACE', `Results cleared for a new race by ${by || '(not set)'}; ` + (how === 'dl' ? 'backup downloaded' : 'no backup downloaded'));
   } else {
     try { localStorage.removeItem(STORE_KEY); } catch(e){}
-    state = blankState(); ui.view = 'setup';
+    setState(blankState()); ui.view = 'setup';
   }
   ui.targetSid = null; ui.selectMode = false; ui.sel = new Set(); ui.search = '';
   save(); render(); toast(scope === 'race' ? 'Ready for a new race' : 'All data cleared from this laptop');
@@ -1600,7 +1666,13 @@ async function copyText(text){
   let ok = false; try { ok = document.execCommand('copy'); } catch(e){} ta.remove(); return ok;
 }
 const GEMINI_URL = 'https://gemini.google.com/app';
-const GEMINI_PROMPT = "Populate the attached Cross Country Pupil Register template using the pupil data in the attached school-system workbook.\n\n0. DATA PRIVACY\n- Use only the fields needed: pupil name, gender, year group, house and (optionally) pupil ID. Ignore, and do not repeat, any other personal data in the source (dates of birth, contact details, medical or SEN notes, photographs).\n- Include only pupils in Year 9 to Year 13. Leave out every other year group.\n\n1. SOURCE DATA AND TEMPLATE INSPECTION\n- Read every year-group sheet in the source workbook. Check whether Row 1 is a title banner with the column headers on Row 2.\n- Exclude blank rows and summary or footer rows (e.g. \"Year Total\", \"Average Age\"). Where a sheet shows a total, cross-check your extracted count against it.\n- Read the template's \"Pupils\" sheet headers and its \"Instructions\" sheet to confirm the accepted values and column order.\n\n2. COLUMN MAPPING AND FORMATTING (target: the \"Pupils\" sheet)\nKeep these seven headers exactly, in this order:\nPupil Name | Gender | Year Group | House | Pupil ID (optional) | Race Number (optional) | Category (optional)\n- Pupil Name:\n  * Strip trailing asterisks (*) and extra whitespace from Surname, Forename and Preferred Name (keep internal hyphens, apostrophes and accents).\n  * If Preferred Name is blank or the same as Forename, write: Surname, Forename   (e.g. Ahn, Boin)\n  * If Preferred Name differs from Forename, even when it is part of a multi-word Forename, write: Surname, PreferredName (Forename)   (e.g. Foo, Aaron (Aaron Wen Yao))\n- Gender: M -> Boy, F -> Girl.\n- Year Group: from \"Year Group (NC)\", written as Y9, Y10, Y11, Y12 or Y13.\n- House: the source may use short House codes rather than full names. Do not guess what any code means. Before producing any output, list every distinct House value you find (code, number of pupils, 1\u20132 example rows) and ask me for the full House name for each. Use the names I give you. If the source already holds full House names, list them and ask me to confirm.\n- Pupil ID (optional): copy from a Student/Pupil ID column if there is one; otherwise leave blank.\n- Race Number (optional): always leave blank. The app assigns race numbers.\n- Category (optional): always leave blank. The recording app works out each pupil's race from Gender and Year Group.\n- Sort by Year Group ascending, then by Pupil Name A\u2013Z (case-insensitive).\n\n3. MANDATORY PRE-FLIGHT CHECK (STOP AND ASK ME BEFORE PRODUCING ANY OUTPUT IF ANY OF THESE OCCUR)\n- House codes: always stop and ask me for the full House name for every House code found, as described in section 2. Also flag any pupil with no House, or with more than one House column filled in (for example a boarding house and a sports house), and ask which to use.\n- A Gender value other than M or F.\n- A Year Group value that cannot be read as 9 to 13 for a pupil who otherwise looks like a Senior pupil.\n- Missing or renamed source columns, or names with unusual characters or formatting.\nOnce I have given you the House names and every column and Year Group maps cleanly, produce the deliverables.\n\n4. DELIVERABLES\n- A downloadable .xlsx file: \"Pupils\" as the first sheet with the exact headers above, the template's \"Instructions\" sheet kept, and a formula-driven \"Summary\" sheet at the end with counts by Year Group, Gender and House.\n- A downloadable .csv file of the Pupils sheet, with any field containing a comma in double quotes so \"Surname, Forename\" stays in one column.\n- A verification table in the chat: Boys, Girls and Total per Year Group, and the number of pupils per House.\n- A copy-pasteable tab-separated code block of the full Pupils table, including the header row, ready to paste into cell A1 in Excel or Google Sheets.";
+const GEMINI_PROMPT_TPL = "Populate the attached Cross Country Pupil Register template using the pupil data in the attached school-system workbook.\n\n0. DATA PRIVACY\n- Use only the fields needed: pupil name, gender, age category, house and (optionally) pupil ID. Ignore, and do not repeat, any other personal data in the source (dates of birth, contact details, medical or SEN notes, photographs).\n- Include only pupils whose age category is one of: {AGES}. Leave out everyone else.\n\n1. SOURCE DATA AND TEMPLATE INSPECTION\n- Read every year-group sheet in the source workbook. Check whether Row 1 is a title banner with the column headers on Row 2.\n- Exclude blank rows and summary or footer rows (e.g. \"Year Total\", \"Average Age\"). Where a sheet shows a total, cross-check your extracted count against it.\n- Read the template's \"Pupils\" sheet headers and its \"Instructions\" sheet to confirm the accepted values and column order.\n\n2. COLUMN MAPPING AND FORMATTING (target: the \"Pupils\" sheet)\nKeep these seven headers exactly, in this order:\nPupil Name | Gender | Age Category | House | Pupil ID (optional) | Race Number (optional) | Race (optional)\n- Pupil Name:\n  * Strip trailing asterisks (*) and extra whitespace from Surname, Forename and Preferred Name (keep internal hyphens, apostrophes and accents).\n  * If Preferred Name is blank or the same as Forename, write: Surname, Forename   (e.g. Ahn, Boin)\n  * If Preferred Name differs from Forename, even when it is part of a multi-word Forename, write: Surname, PreferredName (Forename)   (e.g. Foo, Aaron (Aaron Wen Yao))\n{GENDER}\n- Age Category: from the source's year group or age category column, written exactly as one of: {AGES}. Convert other forms (for example 9 or Year 9 to Y9) only when the match is certain.\n- House: the source may use short House codes rather than full names. Do not guess what any code means. Before producing any output, list every distinct House value you find (code, number of pupils, 1\u20132 example rows) and ask me for the full House name for each. Use the names I give you. If the source already holds full House names, list them and ask me to confirm.\n- Pupil ID (optional): copy from a Student/Pupil ID column if there is one; otherwise leave blank.\n- Race Number (optional): always leave blank. The app assigns race numbers.\n- Race (optional): always leave blank. The recording app works out each pupil's race from Gender and Age Category.\n- Sort by Age Category in the order listed above, then by Pupil Name A\u2013Z (case-insensitive).\n\n3. MANDATORY PRE-FLIGHT CHECK (STOP AND ASK ME BEFORE PRODUCING ANY OUTPUT IF ANY OF THESE OCCUR)\n- House codes: always stop and ask me for the full House name for every House code found, as described in section 2. Also flag any pupil with no House, or with more than one House column filled in (for example a boarding house and a sports house), and ask which to use.\n{GENDERCHECK}\n- An age category or year group that cannot be matched with certainty to one of: {AGES}.\n- Missing or renamed source columns, or names with unusual characters or formatting.\nOnce I have given you the House names and every column and Age Category maps cleanly, produce the deliverables.\n\n4. DELIVERABLES\n- A downloadable .xlsx file: \"Pupils\" as the first sheet with the exact headers above, the template's \"Instructions\" sheet kept, and a formula-driven \"Summary\" sheet at the end with counts by Age Category, Gender and House.\n- A downloadable .csv file of the Pupils sheet, with any field containing a comma in double quotes so \"Surname, Forename\" stays in one column.\n- A verification table in the chat: Boys, Girls and Total per Age Category, and the number of pupils per House.\n- A copy-pasteable tab-separated code block of the full Pupils table, including the header row, ready to paste into cell A1 in Excel or Google Sheets.";
+function geminiPromptText(){
+  const cfg = state.raceCfg;
+  return GEMINI_PROMPT_TPL.split('{AGES}').join(cfg.ages.join(', '))
+    .replace('{GENDER}', cfg.split ? `- Gender: M -> Boy, F -> Girl.` : '- Gender (optional): M -> Boy, F -> Girl if the source has it; otherwise leave blank.')
+    .replace('{GENDERCHECK}', cfg.split ? '- A Gender value other than M or F.' : '- (Gender is optional for this event.)');
+}
 async function geminiPrompt(){
   $('ai-prompt').blur();
   const html = `<div class="aiwarn">Please only use approved school AI for data and privacy. Only share pupil names with Gemini using your school account.
@@ -1612,10 +1684,10 @@ async function geminiPrompt(){
       <li>Answer any questions Gemini asks about unknown codes, check its counts, then download the .xlsx it makes.</li>
       <li>Load that file here with <b>Load register</b>.</li>
     </ol>
-    <textarea class="prompttext" id="ai-text" readonly>${esc(GEMINI_PROMPT)}</textarea>`;
+    <textarea class="prompttext" id="ai-text" readonly>${esc(geminiPromptText())}</textarea>`;
   const ch = await modal({title:'Fill the template with Gemini', html, wide:true, choices:null, okText:'Copy prompt', cancelText:'Close'});
   if (!ch) return;
-  const ok = await copyText(GEMINI_PROMPT);
+  const ok = await copyText(geminiPromptText());
   toast(ok ? 'Prompt copied. Paste it into Gemini with the template and your pupil export attached.' : 'Copy failed. Select the text in the box and copy it manually.');
   log('', 'AI_PROMPT_COPIED', 'Gemini register prompt copied to clipboard');
   save();
@@ -1632,7 +1704,7 @@ async function importStations(files){
     try {
       const sheets = await readXlsx(await readFileBuf(f));
       for (const sh of sheets){
-        const c = CATS.find(x => x.toLowerCase() === String(sh.name).toLowerCase()); if (!c) continue;
+        const c = catFromText(sh.name); if (!c) continue;
         const head = (sh.rows[0] || []).map(norm); const ix = k => head.indexOf(norm(k));
         if (ix('Placement') < 0 || ix('Pupil Name') < 0){ report.push(`${f.name} / ${sh.name}: header not recognised`); continue; }
         const g = (row, k) => ix(k) >= 0 ? String(row[ix(k)] ?? '').replace(/^'/, '') : '';
@@ -1690,7 +1762,7 @@ function toast(msg, actLabel, act){
 }
 
 /* ---------------- rendering ---------------- */
-function render(){ renderChrome(); renderSetup(); renderBibSetup(); renderBrandSetup(); renderRace(); renderDash(); renderAudit(); renderBibs(); }
+function render(){ renderChrome(); renderRaceSetup(); renderSetup(); renderBibSetup(); renderBrandSetup(); renderRace(); renderDash(); renderAudit(); renderBibs(); }
 function renderChrome(){
   document.querySelectorAll('nav.tabs button').forEach(b => b.setAttribute('aria-selected', String(b.dataset.view === ui.view)));
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('hidden', v.id !== 'view-' + ui.view));
@@ -1707,6 +1779,7 @@ function renderChrome(){
 function renderSetup(){
   if (document.activeElement !== $('staff-name')) $('staff-name').value = state.staff || '';
   if (document.activeElement !== $('school-name')) $('school-name').value = state.schoolName || '';
+  { const gs = $('add-gender'), want = `<option value="">${state.raceCfg.split ? 'Gender' : 'Gender (optional)'}</option><option value="Boy">${esc(state.raceCfg.male)}</option><option value="Girl">${esc(state.raceCfg.female)}</option>`; if (gs._h !== want){ gs.innerHTML = want; gs._h = want; } }
   if (document.activeElement !== $('pts-scheme')) $('pts-scheme').value = state.points.scheme.join(', ');
   if (document.activeElement !== $('pts-part')) $('pts-part').value = state.points.participation || 0;
   const n = state.pupils.length;
@@ -1715,8 +1788,10 @@ function renderSetup(){
   let h = '';
   if (!n) h = '<div class="note">No pupils loaded yet. Every category is empty until you load a register.</div>';
   else {
-    h += `<div class="row" style="margin-bottom:10px"><span class="ok">${n} pupils loaded</span><span class="muted">${esc(state.registerName || '')}</span>${state.lastOutside ? `<span class="muted">· ${state.lastOutside} pupils outside Y9–Y13 skipped</span>` : ''}</div>`;
-    h += '<table class="data" style="max-width:720px"><tr><th>Category</th><th class="num">Pupils</th><th>Houses</th></tr>' + CATS.map(c => {
+    h += `<div class="row" style="margin-bottom:10px"><span class="ok">${n} pupils loaded</span><span class="muted">${esc(state.registerName || '')}</span>${state.lastOutside ? `<span class="muted">· ${state.lastOutside} skipped, age category not in this event's races (${esc(Object.entries(state.lastOutsideAges || {}).map(([a, n]) => a + ': ' + n).join(', '))})</span>` : ''}</div>`;
+    const unraced = state.pupils.filter(p => !CATS.includes(p.category)).length;
+    if (unraced) h += `<div class="note" style="margin-bottom:10px">${unraced} loaded pupils are not in any race with the current race settings. They are kept, and will be raced again if the settings include their age category.</div>`;
+    h += '<table class="data" style="max-width:720px"><tr><th>Race</th><th class="num">Pupils</th><th>Houses</th></tr>' + CATS.map(c => {
       const ps = pupilsIn(c); const hs = [...new Set(ps.map(p => p.house).filter(Boolean))].sort();
       return `<tr><td>${esc(c)}</td><td class="num">${ps.length}</td><td>${esc(hs.join(', '))}</td></tr>`; }).join('') + '</table>';
   }
@@ -1741,6 +1816,84 @@ function stripeCss(cols, unit){
   const cs = (cols || []).filter(c => HEX.test(c)); if (!cs.length) return '';
   if (cs.length === 1) return cs[0];
   return `repeating-linear-gradient(45deg, ${cs.map((c, i) => `${c} ${i * unit}mm ${(i + 1) * unit}mm`).join(', ')})`;
+}
+/* ---------------- Setup: races ---------------- */
+function raceDraft(){ if (!ui.raceDraft) ui.raceDraft = cloneCfg(state.raceCfg); return ui.raceDraft; }
+function raceProblems(cfg){
+  const races = racesFromCfg(cfg), ids = races.map(r => r.id), pm = pupilById(), out = [];
+  if (!cfg.ages.length) out.push('Add at least one age category.');
+  if (new Set(ids).size !== ids.length) out.push('Two races would have the same name. Rename a group.');
+  if (cfg.split && (!cfg.male || !cfg.female || norm(cfg.male) === norm(cfg.female))) out.push('Give the two gender groups different names.');
+  Object.keys(state.races).forEach(c => {
+    const r = state.races[c]; const used = new Set([...r.slots.map(x => x.pupilId).filter(Boolean), ...Object.keys(r.status)]);
+    if (!(r.slots.length || used.size || r.startMs)) return;
+    if (!ids.includes(c)) { out.push(`"${c}" has results recorded and would disappear. Export, then use New race / Reset before changing races.`); return; }
+    used.forEach(id => { const p = pm[id]; if (!p || p.override) return; const rt = routeWith(cfg, races, p.gender, p.year, ''); if (rt.cat !== c) out.push(`${p.name} has a result in "${c}" but would move to ${rt.cat ? '"' + rt.cat + '"' : 'no race'}.`); });
+  });
+  return out;
+}
+function renderRaceSetup(){
+  const el = $('race-setup'); if (!el) return;
+  const ae = document.activeElement; if (el.contains(ae) && ae.tagName === 'INPUT' && ae.type === 'text') return;
+  const d = raceDraft(), races = racesFromCfg(d), dirty = JSON.stringify(d) !== JSON.stringify(state.raceCfg);
+  const counts = {}; let outsideN = 0;
+  state.pupils.forEach(p => { const rt = routeWith(d, races, p.gender, p.year, p.override ? p.category : ''); if (rt.cat) counts[rt.cat] = (counts[rt.cat] || 0) + 1; else outsideN++; });
+  const grouped = new Set(d.groups.flatMap(g => g.ages));
+  el.innerHTML = `<div class="row" style="margin-bottom:12px"><span class="muted">Start from:</span>
+      <button class="btn small" data-preset="years2">Y9–Y13 in two groups</button><button class="btn small" data-preset="under">Under-age (U9 to U17)</button><button class="btn small" data-preset="years">Year 1 to Year 13, no groups</button></div>
+    <label class="field">1. Age categories, in race order, separated by commas
+      <input type="text" id="rc-ages" value="${esc(d.ages.join(', '))}" placeholder="e.g. U9, U11, U13, U15 or Y9, Y10, Y11"></label>
+    <div style="margin:12px 0 4px;font-weight:600;font-size:14px">2. Group age categories into one race (optional)</div>
+    <div class="muted" style="font-size:13px;margin-bottom:4px">Ungrouped age categories each race on their own.</div>
+    <div id="rc-groups">${d.groups.map((g, gi) => `<div class="grouprow" data-gi="${gi}"><input type="text" class="grp-name" value="${esc(g.name)}" placeholder="Group name, e.g. Seniors" style="width:200px">
+        <div class="agechips">${d.ages.map(a => `<label class="agechip ${g.ages.includes(a) ? 'on' : ''}"><input type="checkbox" class="grp-age" data-age="${esc(a)}" ${g.ages.includes(a) ? 'checked' : ''}>${esc(a)}</label>`).join('')}</div>
+        <button class="btn small danger grp-del">Remove group</button></div>`).join('') || '<div class="muted" style="font-size:14px">No groups.</div>'}</div>
+    <button class="btn small" id="grp-add" style="margin-top:8px">Add group</button>
+    <div style="margin:14px 0 4px;font-weight:600;font-size:14px">3. Split by gender</div>
+    <div class="row"><label><input type="checkbox" id="rc-split" ${d.split ? 'checked' : ''}> Separate races for</label>
+      <input type="text" id="rc-male" value="${esc(d.male)}" style="width:110px" ${d.split ? '' : 'disabled'}> and <input type="text" id="rc-female" value="${esc(d.female)}" style="width:110px" ${d.split ? '' : 'disabled'}></div>
+    <div style="margin:14px 0 4px;font-weight:600;font-size:14px">Races (${races.length})</div>
+    <div class="racepreview">${races.map(r0 => `<span><b>${esc(r0.id)}</b> · ${r0.ages.join(' + ')}${state.pupils.length ? ` · ${counts[r0.id] || 0} pupils` : ''}</span>`).join('')}</div>
+    ${state.pupils.length && outsideN ? `<div class="muted" style="font-size:13px;margin-top:6px">${outsideN} loaded pupils would not be in any race.</div>` : ''}
+    ${grouped.size && d.ages.filter(a => !grouped.has(a)).length ? '' : ''}
+    <div class="row" style="margin-top:12px"><button class="btn primary" id="rc-save" ${dirty ? '' : 'disabled'}>Save race settings</button><button class="btn" id="rc-cancel" ${dirty ? '' : 'disabled'}>Undo changes</button>${dirty ? '<span style="color:var(--danger);font-weight:700;font-size:13px">Not saved yet</span>' : ''}</div>`;
+  const upd = () => { ui.raceDraftTouched = true; renderRaceSetup(); };
+  el.querySelectorAll('[data-preset]').forEach(b => b.onclick = () => { ui.raceDraft = cloneCfg(RACE_PRESETS[b.dataset.preset]); upd(); });
+  $('rc-ages').onchange = e => {
+    const list = [...new Set(e.target.value.split(/[,;\n]+/).map(x => x.trim()).filter(Boolean))].slice(0, 40);
+    d.ages = list; d.groups.forEach(g => g.ages = g.ages.filter(a => list.includes(a))); e.target.blur(); upd();
+  };
+  el.querySelectorAll('.grouprow').forEach(row => {
+    const g = d.groups[+row.dataset.gi];
+    row.querySelector('.grp-name').onchange = e => { g.name = e.target.value.trim().slice(0, 40); e.target.blur(); upd(); };
+    row.querySelectorAll('.grp-age').forEach(cb => cb.onchange = () => {
+      const a = cb.dataset.age;
+      if (cb.checked){ d.groups.forEach(o => { o.ages = o.ages.filter(x => x !== a); }); g.ages.push(a); g.ages.sort((x, y) => d.ages.indexOf(x) - d.ages.indexOf(y)); }
+      else g.ages = g.ages.filter(x => x !== a);
+      upd();
+    });
+    row.querySelector('.grp-del').onclick = () => { d.groups.splice(+row.dataset.gi, 1); upd(); };
+  });
+  $('grp-add').onclick = () => { d.groups.push({name:`Group ${d.groups.length + 1}`, ages:[]}); upd(); };
+  $('rc-split').onchange = e => { d.split = e.target.checked; upd(); };
+  $('rc-male').onchange = e => { d.male = e.target.value.trim().slice(0, 20) || 'Boys'; e.target.blur(); upd(); };
+  $('rc-female').onchange = e => { d.female = e.target.value.trim().slice(0, 20) || 'Girls'; e.target.blur(); upd(); };
+  $('rc-cancel').onclick = () => { ui.raceDraft = null; renderRaceSetup(); };
+  $('rc-save').onclick = async () => {
+    d.groups = d.groups.filter(g => g.name && g.ages.length);
+    const probs = raceProblems(d);
+    if (probs.length){ await modal({title:'Race settings not saved', body:probs.slice(0, 8).join('\n'), okText:'OK', cancel:false}); renderRaceSetup(); return; }
+    const before = CATS.slice();
+    state.raceCfg = cloneCfg(d); ui.raceDraft = null;
+    applyRaces(); rerouteAll();
+    Object.keys(state.races).forEach(c => { if (!CATS.includes(c)){ const r = state.races[c]; if (!r.slots.length && !Object.keys(r.status).length && !r.startMs) delete state.races[c]; } });
+    if (state.station && !CATS.includes(state.station)) state.station = null;
+    log('', 'RACES_SET', `Races: ${CATS.join('; ')}` + (before.join() !== CATS.join() ? ` (was ${before.join('; ')})` : ''));
+    const skippedNow = Object.keys(state.lastOutsideAges || {}).filter(a0 => matchAge(a0));
+    save(); render();
+    if (skippedNow.length) modal({title:'Load the register again', body:`Pupils in ${skippedNow.join(', ')} were skipped when the register was loaded. Load the register again to add them to the new races.`, okText:'OK', cancel:false});
+    else toast(`Race settings saved: ${CATS.length} races`);
+  };
 }
 function renderBibSetup(){
   const el = $('bib-setup'); if (!el || el.contains(document.activeElement)) return;
@@ -1938,7 +2091,7 @@ function renderRace(scrollSlots){
   if (!c){ renderPicker(); return; }
   const r = race(c), k = countsFor(c), pm = pupilById();
   $('rc-title').textContent = CAT_LABEL[c];
-  $('rc-date').textContent = c + ' · ' + fmtDate(Date.now());
+  $('rc-date').textContent = fmtDate(Date.now());
   $('rc-startinfo').textContent = r.startMs ? `Started ${fmtClock(r.startMs)}` + (r.stoppedMs ? ` · stopped ${fmtClock(r.stoppedMs)}` : '') : 'Not started — placings still work without a start time';
   $('rc-bigstart').classList.toggle('hidden', !!r.startMs || r.locked);
   $('rc-stoptimer').textContent = r.stoppedMs ? 'Resume timer' : 'Stop timer';
@@ -2170,9 +2323,12 @@ $('add-go').onclick = () => {
   const name = $('add-name').value.trim().replace(/\s+/g, ' '), g = $('add-gender').value, y = $('add-year').value.trim(), h = $('add-house').value.trim();
   if (!name){ toast('Enter the pupil\'s name'); return; }
   const rt = routeCategory(g, y, ''); if (rt.err){ toast(rt.err); return; }
+  if (rt.outside){ toast(`"${y}" is not one of this event's age categories (${state.raceCfg.ages.join(', ')})`); return; }
   const ids = new Set(state.pupils.map(p => p.id.toLowerCase())); let n = 1, id; do { id = 'XL' + pad(n++, 3); } while (ids.has(id.toLowerCase()));
   const np = {id, name, gender:g, year:y, house:h, category:rt.cat, bib:null};
   state.pupils.push(np);
+  if (rt.outside){ state.pupils.pop(); toast(`"${y}" is not one of this event's age categories (${state.raceCfg.ages.join(', ')})`); return; }
+  np.year = rt.age; np.gender = genderBand(g) === 'Girls' ? 'Girl' : genderBand(g) === 'Boys' ? 'Boy' : '';
   if (state.pupils.some(x => x.bib)) { np.bib = nextSpareBib(rt.cat); }
   log(rt.cat, 'LATE_ENTRY', `${name} [${id}] added to ${rt.cat}`); save(); render();
   ['add-name','add-year','add-house'].forEach(i => $(i).value = ''); $('add-gender').value = '';
@@ -2186,14 +2342,14 @@ $('bk-file').onchange = async e => {
     const s = JSON.parse(new TextDecoder().decode(await readFileBuf(f)));
     if (!s || s.version !== 1 || !Array.isArray(s.pupils) || !s.races) throw new Error('This is not a backup from this app.');
     if (!await modal({title:'Restore this backup?', body:`Everything on this laptop will be replaced with the backup (${s.pupils.length} pupils).`, okText:'Restore', danger:true})) return;
-    state = upgrade(s); log('', 'RESTORED', `Restored from ${f.name}`); save(); render(); toast('Backup restored');
+    setState(upgrade(s)); log('', 'RESTORED', `Restored from ${f.name}`); save(); render(); toast('Backup restored');
   } catch(err){ modal({title:'Could not restore', body:err.message, okText:'OK', cancel:false}); }
 };
 $('wipe').onclick = async () => {
   const v = await modal({title:'Clear all data from this laptop?', body:'This removes the register, all results and the audit log from this browser. Export your results and save a backup first.', input:true, inputLabel:'Type DELETE to confirm', okText:'Clear everything', danger:true});
   if (v !== 'DELETE') return;
   try { localStorage.removeItem(STORE_KEY); } catch(e){}
-  state = blankState(); ui.view = 'setup'; save(); render(); toast('All data cleared from this laptop');
+  setState(blankState()); ui.view = 'setup'; save(); render(); toast('All data cleared from this laptop');
 };
 $('rc-stop').addEventListener('pointerdown', e => { if (e.button > 0) return; e.preventDefault(); clockStop(); });
 $('rc-stop').onclick = e => { e.currentTarget.blur(); if (e.detail === 0) clockStop(); };
@@ -2253,7 +2409,7 @@ document.addEventListener('keydown', e => {
 document.addEventListener('keyup', e => { if ((e.code === 'Space' || e.key === ' ') && ui.view === 'race' && state.station && !isTextField(e.target)) e.preventDefault(); });
 window.addEventListener('storage', e => {
   if (e.key !== STORE_KEY || !e.newValue) return;
-  try { state = upgrade(JSON.parse(e.newValue)); render(); toast('This app is open in another tab. Use only one tab per laptop.'); } catch(err){}
+  try { setState(upgrade(JSON.parse(e.newValue))); render(); toast('This app is open in another tab. Use only one tab per laptop.'); } catch(err){}
 });
 window.addEventListener('beforeunload', e => {
   if (leaveRisk()){ e.preventDefault(); e.returnValue = ''; }
