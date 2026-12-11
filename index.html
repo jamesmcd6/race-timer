@@ -339,15 +339,17 @@ table.data tr:nth-child(even) td{background:#fcf8f2}
     </div>
     <div class="card">
       <h2>House points</h2>
-      <p class="muted">Points for each finishing place within a category, in order (1st, 2nd, 3rd…). Set these to match your school's rules.</p>
-      <div class="row">
-        <label class="field" style="flex:2">Points by place
-          <input type="text" id="pts-scheme" placeholder="10, 8, 6, 5, 4, 3, 2, 1"></label>
-        <label class="field" style="flex:1">Points per finisher
-          <input type="number" id="pts-part" min="0" step="1" value="0"></label>
-        <button class="btn primary" id="pts-save" style="align-self:flex-end">Save</button>
+      <p class="muted">How finishers score, counted separately in each race. Non-finisher reasons (Setup, below) carry their own points.</p>
+      <label style="display:block;margin-bottom:6px"><input type="radio" name="pts-mode" value="spread"> <b>Spread by number of finishers</b><br>
+        <small style="margin-left:22px;display:block">With N finishers in a race, 1st scores N, 2nd scores N − 1 … last scores 1. Example: 15 finishers = 15, 14, 13 … 1.</small></label>
+      <label style="display:block;margin-bottom:6px"><input type="radio" name="pts-mode" value="fixed"> <b>Fixed points for top places</b></label>
+      <div class="row" style="margin-left:22px">
+        <label class="field" style="flex:2">Points for places 1, 2, 3…
+          <input type="text" id="pts-scheme" placeholder="25, 20, 18, 16, 14, 12, 10, 8, 6, 4"></label>
+        <label class="field" style="flex:1">Every other finisher scores
+          <input type="number" id="pts-rest" min="0" step="1" value="1"></label>
       </div>
-      <small>Places beyond the list score 0 place points. "Points per finisher" is added for every pupil who finishes.</small>
+      <div class="row" style="margin-top:8px"><button class="btn primary" id="pts-save">Save scoring</button><span class="muted" id="pts-example" style="font-size:13px"></span></div>
     </div>
   </div>
 
@@ -614,13 +616,20 @@ function fmtDate(ms){
 }
 function fmtStamp(ms){ const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${fmtClock(ms)}`; }
 function fileStamp(){ const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`; }
-function surname(n){ const p = String(n).trim().split(/\s+/); return p[p.length-1] + ' ' + p.slice(0,-1).join(' '); }
+/* Sort keys that understand both "Forename Surname" and "Surname, Forename (Preferred)" */
+function nameParts(n){
+  n = String(n || '').trim();
+  if (n.includes(',')){ const i = n.indexOf(','); return {first:n.slice(i + 1).replace(/\(.*?\)/g, '').trim(), last:n.slice(0, i).trim()}; }
+  const p = n.split(/\s+/); return {first:p.slice(0, -1).join(' ') || n, last:p.length > 1 ? p[p.length - 1] : n};
+}
+function surname(n){ const q = nameParts(n); return (q.last + ' ' + q.first).toLowerCase(); }
+function forename(n){ const q = nameParts(n); return (q.first + ' ' + q.last).toLowerCase(); }
 
 /* ---------------- state ---------------- */
 function blankRace(){ return {startMs:null, stoppedMs:null, locked:false, endedMs:null, slots:[], status:{}, undo:[], mode:'name'}; }
 function blankState(){
   return {version:1, staff:'', station:null, pupils:[], races:{}, raceCfg:cloneCfg(DEFAULT_RACECFG),
-          points:{scheme:[10,8,6,5,4,3,2,1], participation:0},
+          points:{mode:'spread', scheme:[25,20,18,16,14,12,10,8,6,4], rest:1, participation:0},
           audit:[], imported:{}, useImported:{}, beep:false, registerName:'', schoolName:'', nfTypes:DEFAULT_NF.map(t => ({...t})),
           bibCfg:{spares:{}, ranges:{}, title:'', layout:'full', showName:false, scope:'all', scopeRace:'', scopeTeam:'', blankFrom:'', blankTo:'', order:'race'}, teams:{}, logo:''};
 }
@@ -668,6 +677,7 @@ function upgrade(s){
   delete out.practice;
   out.bibCfg = Object.assign(b.bibCfg, (s && s.bibCfg) || {}); out.teams = (s && s.teams) || {}; out.logo = (s && s.logo) || '';
   out.points = Object.assign(b.points, (s && s.points) || {});
+  if (s && s.points && !s.points.mode){ out.points.mode = 'fixed'; out.points.rest = 0; }
   if (!Array.isArray(out.nfTypes) || !out.nfTypes.length) out.nfTypes = DEFAULT_NF.map(t => ({...t}));
   Object.keys(out.races).forEach(c => { const st = out.races[c].status; Object.keys(st).forEach(id => { if (typeof st[id] === 'string') st[id] = {label:OLD_CODES[st[id]] || st[id], points:0, note:''}; }); });
   return out;
@@ -1632,24 +1642,47 @@ function combinedSheetRows(){
       fmtClock(R.startMs), fmtClock(s.finishMs), fmtDur(run), p ? p.house : '', p ? 'FINISHED' : 'UNNAMED STOP']; });
   return [head, ...rows];
 }
-function pointsFor(row){
+/* n = number of finishers in the row's race (needed for spread scoring). */
+const finCount = rows => rows.filter(r => r.status === 'FINISHED' && r.place).length;
+function pointsFor(row, n){
   if (row.status !== 'FINISHED' || !row.place) return isNonFin(row.status) && row.pts != null ? +row.pts || 0 : 0;
-  return (state.points.scheme[row.place - 1] || 0) + (+state.points.participation || 0);
+  const P = state.points, extra = +P.participation || 0;
+  if (P.mode === 'spread') return Math.max(0, (n || 0) - row.place + 1) + extra;
+  return (row.place <= P.scheme.length ? (P.scheme[row.place - 1] || 0) : (+P.rest || 0)) + extra;
+}
+function pointsDesc(){
+  const P = state.points;
+  return P.mode === 'spread' ? 'Spread scoring: with N finishers in a race, 1st scores N, 2nd N − 1 … last scores 1.'
+    : `Fixed scoring: places 1–${P.scheme.length} score ${P.scheme.join(', ') || 'nothing'}; every other finisher scores ${+P.rest || 0}.`;
 }
 const EXPORT_HEAD = ['Placement','Pupil Name','Race Number','Start Time','Finish Time','Running Time','House','Year Group','Gender','Status','House Points','Running Seconds','Pupil ID','Time Source','Recorded By','Note'];
-const rowOut = r => [r.place ?? '', r.name, r.bib ?? '', r.start, r.finish, r.run, r.house, r.year, r.gender, r.status, r.status === 'FINISHED' || isNonFin(r.status) ? pointsFor(r) : '', r.runSec ?? '', r.id, r.source, r.by, r.note || ''];
-function housePointsTable(){
-  const houses = new Set(), pts = {};
-  CATS.forEach(c => resultsFor(c).rows.forEach(r => { if (r.house) houses.add(r.house); const v = pointsFor(r); if (r.house){ pts[r.house] = pts[r.house] || {}; pts[r.house][c] = (pts[r.house][c] || 0) + v; } }));
-  state.pupils.forEach(p => p.house && houses.add(p.house));
-  return [...houses].sort().map(h => ({house:h, by:CATS.map(c => (pts[h] && pts[h][c]) || 0), total:CATS.reduce((a, c) => a + ((pts[h] && pts[h][c]) || 0), 0)})).sort((a, b) => b.total - a.total || a.house.localeCompare(b.house));
+const rowOut = (r, n) => [r.place ?? '', r.name, r.bib ?? '', r.start, r.finish, r.run, r.house, r.year, r.gender, r.status, r.status === 'FINISHED' || isNonFin(r.status) ? pointsFor(r, n) : '', r.runSec ?? '', r.id, r.source, r.by, r.note || ''];
+/* Per house and race: total points, finishers, finishing points (for averages) and entries. */
+function houseStats(){
+  const houses = new Set(), cell = () => ({pts:0, fin:0, finPts:0, entered:0}), m = {};
+  CATS.forEach(c => { const rows = resultsFor(c).rows, n = finCount(rows);
+    rows.forEach(r => { if (!r.house || r.status === 'UNNAMED STOP') return; houses.add(r.house); const k = (m[r.house] = m[r.house] || {}); const x = (k[c] = k[c] || cell());
+      const v = pointsFor(r, n); x.pts += v; x.entered++; if (r.status === 'FINISHED' && r.place){ x.fin++; x.finPts += v; } }); });
+  state.pupils.forEach(p => p.house && CATS.includes(p.category) && houses.add(p.house));
+  const get = (h, c) => (m[h] && m[h][c]) || cell();
+  const sum = (h, f) => CATS.reduce((a, c) => a + get(h, c)[f], 0);
+  const list = [...houses].map(h => ({house:h, by:CATS.map(c => get(h, c)), total:sum(h, 'pts'), fin:sum(h, 'fin'), finPts:sum(h, 'finPts'), entered:sum(h, 'entered')}))
+    .sort((a, b) => b.total - a.total || a.house.localeCompare(b.house));
+  const all = {by:CATS.map(c => { const t = cell(); list.forEach(h => { const x = h.by[CATS.indexOf(c)]; t.pts += x.pts; t.fin += x.fin; t.finPts += x.finPts; t.entered += x.entered; }); return t; })};
+  all.total = all.by.reduce((a, x) => a + x.pts, 0); all.fin = all.by.reduce((a, x) => a + x.fin, 0); all.finPts = all.by.reduce((a, x) => a + x.finPts, 0); all.entered = all.by.reduce((a, x) => a + x.entered, 0);
+  return {list, all};
 }
+const avg = (pts, n) => n ? Math.round(pts / n * 10) / 10 : 0;
+function housePointsTable(){ return houseStats().list.map(h => ({house:h.house, by:h.by.map(x => x.pts), total:h.total})); }
 function exportWorkbook(cats){
-  const sheets = cats.map(c => ({name:c, rows:[EXPORT_HEAD, ...resultsFor(c).rows.map(rowOut)]}));
+  const sheets = cats.map(c => { const rows = resultsFor(c).rows, n = finCount(rows); return {name:c, rows:[EXPORT_HEAD, ...rows.map(r => rowOut(r, n))]}; });
   const comb = combinedSheetRows(); if (comb && cats.length === CATS.length) sheets.push({name:'Combined finish', rows:comb});
-  const hp = housePointsTable();
-  sheets.push({name:'House Points', rows:[['House', ...CATS.map(c => CAT_LABEL[c]), 'Total'], ...hp.map(h => [h.house, ...h.by, h.total]),
-    [], ['Points by place: ' + (state.points.scheme.join(', ') || 'none') + '; points per finisher: ' + (state.points.participation || 0)]]});
+  const hs = houseStats(), L = hs.list;
+  sheets.push({name:'House Points', freeze:false, rows:[
+    ['TOTAL POINTS BY HOUSE AND RACE'], ['House', ...CATS, 'Total'], ...L.map(h => [h.house, ...h.by.map(x => x.pts), h.total]), ['Total', ...hs.all.by.map(x => x.pts), hs.all.total], [],
+    ['RUNNERS (FINISHERS) BY HOUSE AND RACE'], ['House', ...CATS, 'Total runners', 'Entered'], ...L.map(h => [h.house, ...h.by.map(x => x.fin), h.fin, h.entered]), ['Total', ...hs.all.by.map(x => x.fin), hs.all.fin, hs.all.entered], [],
+    ['AVERAGE POINTS PER RUNNER (finishing points ÷ finishers)'], ['House', ...CATS, 'Overall'], ...L.map(h => [h.house, ...h.by.map(x => x.fin ? avg(x.finPts, x.fin) : ''), h.fin ? avg(h.finPts, h.fin) : '']), ['All houses', ...hs.all.by.map(x => x.fin ? avg(x.finPts, x.fin) : ''), hs.all.fin ? avg(hs.all.finPts, hs.all.fin) : ''], [],
+    [pointsDesc() + ' Non-finisher reason points are included in the totals but not in the averages.']]});
   const aud = state.audit.filter(a => cats.length === CATS.length || !a.cat || cats.includes(a.cat) || (a.cat === MIXED && cats.some(useCombined)));
   sheets.push({name:'Audit Log', rows:[['Time','Staff','Category','Action','Detail'], ...aud.map(a => [fmtStamp(a.ts), a.staff, a.cat, a.action, a.detail])]});
   sheets.push({name:'About', freeze:false, rows:[['Exported from Cross Country Recorder (offline)' + (state.schoolName ? ' — ' + state.schoolName : '')], ['Exported: ' + fmtDate(Date.now()) + ' ' + fmtClock(Date.now())], ['Staff: ' + (state.staff || '(not set)')],
@@ -1824,8 +1857,10 @@ function renderSetup(){
   if (document.activeElement !== $('staff-name')) $('staff-name').value = state.staff || '';
   if (document.activeElement !== $('school-name')) $('school-name').value = state.schoolName || '';
   { const gs = $('add-gender'), want = `<option value="">${state.raceCfg.split ? 'Gender' : 'Gender (optional)'}</option><option value="Boy">${esc(state.raceCfg.male)}</option><option value="Girl">${esc(state.raceCfg.female)}</option>`; if (gs._h !== want){ gs.innerHTML = want; gs._h = want; } }
-  if (document.activeElement !== $('pts-scheme')) $('pts-scheme').value = state.points.scheme.join(', ');
-  if (document.activeElement !== $('pts-part')) $('pts-part').value = state.points.participation || 0;
+  if (!$('pts-scheme').matches(':focus')) $('pts-scheme').value = state.points.scheme.join(', ');
+  if (!$('pts-rest').matches(':focus')) $('pts-rest').value = +state.points.rest || 0;
+  if (!ui.ptsDraft) document.querySelectorAll('[name=pts-mode]').forEach(r0 => r0.checked = r0.value === state.points.mode);
+  ptsExample();
   const n = state.pupils.length;
   $('tpl-cur').disabled = !n;
   if (!$('nf-list').contains(document.activeElement)) renderNfEditor(state.nfTypes);
@@ -2290,7 +2325,7 @@ function filteredRunners(){
   if (ui.year && !isMixed(c)) list = list.filter(p => p.year === ui.year);
   if (ui.racef && isMixed(c)) list = list.filter(p => p.category === ui.racef);
   if (q) list = list.filter(p => { const n = p.name.toLowerCase(); return words.every(w => n.includes(w)) || norm(p.name).includes(q) || norm(p.id) === q; });
-  const key = ui.sort === 'last' ? p => surname(p.name) : p => p.name;
+  const key = ui.sort === 'last' ? p => surname(p.name) : p => forename(p.name);
   return list.sort((a, b) => key(a).localeCompare(key(b)));
 }
 function renderTiles(){
@@ -2330,11 +2365,23 @@ function renderDash(){
   d.querySelectorAll('[data-copy]').forEach(b => b.onclick = () => copyTsv(b.dataset.copy));
   d.querySelectorAll('[data-toggle]').forEach(b => b.onclick = () => { const c = b.dataset.toggle; state.useImported[c] = !(resultsFor(c).source === 'import'); log(c, 'SOURCE_SWITCH', `Dashboard now uses ${state.useImported[c] ? 'imported file' : 'this laptop\'s results'}`); save(); renderDash(); });
   d.querySelectorAll('[data-rmimp]').forEach(b => b.onclick = async () => { const c = b.dataset.rmimp; if (!await modal({title:'Remove imported results?', body:`Removes the imported ${CAT_LABEL[c]} results from this laptop. The original file is not affected.`, okText:'Remove', danger:true})) return; delete state.imported[c]; delete state.useImported[c]; log(c, 'IMPORT_REMOVED', 'Imported results removed'); save(); renderDash(); });
-  const hp = housePointsTable();
-  $('dash-points').innerHTML = hp.length ? `<table class="data"><tr><th>House</th>${CATS.map(c => `<th class="num">${esc(CAT_LABEL[c])}</th>`).join('')}<th class="num">Total</th></tr>` +
-    hp.map(h => `<tr><td><b>${esc(h.house)}</b></td>${h.by.map(v => `<td class="num">${v}</td>`).join('')}<td class="num"><b>${h.total}</b></td></tr>`).join('') + '</table>' +
-    `<small>Points by place: ${esc(state.points.scheme.join(', ') || 'none set')}. Points per finisher: ${esc(state.points.participation || 0)}. Change these in Setup.</small>`
+  const hs = houseStats(), L = hs.list;
+  const head = extra => `<tr><th>House</th>${CATS.map(c => `<th class="num">${esc(CAT_LABEL[c])}</th>`).join('')}${extra}</tr>`;
+  const tot = cells => `<tr style="border-top:2px solid var(--blue)">${cells}</tr>`;
+  $('dash-points').innerHTML = L.length ? `
+    <p class="muted" style="margin:0 0 8px">${esc(pointsDesc())} <a href="#" id="pts-goto">Change in Setup</a></p>
+    <h3 style="margin-top:6px">Total points</h3>
+    <div class="scroll"><table class="data">${head('<th class="num">Total</th>')}${L.map(h => `<tr><td><b>${esc(h.house)}</b></td>${h.by.map(x => `<td class="num">${x.pts}</td>`).join('')}<td class="num"><b>${h.total}</b></td></tr>`).join('')}
+      ${tot(`<td><b>Total</b></td>${hs.all.by.map(x => `<td class="num"><b>${x.pts}</b></td>`).join('')}<td class="num"><b>${hs.all.total}</b></td>`)}</table></div>
+    <h3 style="margin-top:16px">Runners (finishers)</h3>
+    <div class="scroll"><table class="data">${head('<th class="num">Total</th><th class="num">Entered</th>')}${L.map(h => `<tr><td><b>${esc(h.house)}</b></td>${h.by.map(x => `<td class="num">${x.fin}</td>`).join('')}<td class="num"><b>${h.fin}</b></td><td class="num">${h.entered}</td></tr>`).join('')}
+      ${tot(`<td><b>Total</b></td>${hs.all.by.map(x => `<td class="num"><b>${x.fin}</b></td>`).join('')}<td class="num"><b>${hs.all.fin}</b></td><td class="num">${hs.all.entered}</td>`)}</table></div>
+    <h3 style="margin-top:16px">Average points per runner</h3>
+    <div class="scroll"><table class="data">${head('<th class="num">Overall</th>')}${L.map(h => `<tr><td><b>${esc(h.house)}</b></td>${h.by.map(x => `<td class="num">${x.fin ? avg(x.finPts, x.fin).toFixed(1) : '–'}</td>`).join('')}<td class="num"><b>${h.fin ? avg(h.finPts, h.fin).toFixed(1) : '–'}</b></td></tr>`).join('')}
+      ${tot(`<td><b>All houses</b></td>${hs.all.by.map(x => `<td class="num"><b>${x.fin ? avg(x.finPts, x.fin).toFixed(1) : '–'}</b></td>`).join('')}<td class="num"><b>${hs.all.fin ? avg(hs.all.finPts, hs.all.fin).toFixed(1) : '–'}</b></td>`)}</table></div>
+    <small>Averages use finishing points only (non-finisher reason points are in the totals). A house with fewer, faster runners can top this table while trailing on total points.</small>`
     : '<p class="muted">Houses appear once a register with a House column is loaded.</p>';
+  if ($('pts-goto')) $('pts-goto').onclick = e => { e.preventDefault(); ui.view = 'setup'; render(); setTimeout(() => $('pts-save').scrollIntoView({block:'center'}), 50); };
 }
 function renderAudit(){
   const f = $('aud-filter'); const h = '<option value="">All categories</option>' + CATS.map(c => `<option value="${esc(c)}">${esc(CAT_LABEL[c])}</option>`).join('');
@@ -2367,11 +2414,22 @@ $('staff-save').onclick = () => { const n = $('staff-name').value.trim().slice(0
 $('staff-name').onkeydown = e => { if (e.key === 'Enter') $('staff-save').click(); };
 $('school-save').onclick = () => { const n = $('school-name').value.trim().slice(0, 80); state.schoolName = n; log('', 'SCHOOL_NAME', n ? `School name set to ${n}` : 'School name cleared'); save(); render(); toast(n ? 'School name saved' : 'School name cleared'); };
 $('school-name').onkeydown = e => { if (e.key === 'Enter') $('school-save').click(); };
+function ptsExample(){
+  const mode = (document.querySelector('[name=pts-mode]:checked') || {}).value || state.points.mode;
+  const sch = $('pts-scheme').value.split(/[,;\s]+/).filter(Boolean).map(Number), rest = +$('pts-rest').value || 0;
+  const ex = n => Array.from({length:n}, (_, i) => mode === 'spread' ? n - i : (i < sch.length ? sch[i] : rest));
+  $('pts-example').textContent = 'Example with 12 finishers: ' + ex(12).join(', ');
+  document.querySelectorAll('#pts-scheme, #pts-rest').forEach(x => x.disabled = mode !== 'fixed');
+}
+document.querySelectorAll('[name=pts-mode]').forEach(r0 => r0.onchange = () => { ui.ptsDraft = true; ptsExample(); });
+$('pts-scheme').oninput = ptsExample; $('pts-rest').oninput = ptsExample;
 $('pts-save').onclick = () => {
+  const mode = (document.querySelector('[name=pts-mode]:checked') || {}).value || 'spread';
   const sch = $('pts-scheme').value.split(/[,;\s]+/).filter(Boolean).map(Number);
   if (sch.some(x => !isFinite(x) || x < 0)){ toast('Points must be numbers, separated by commas'); return; }
-  const part = Math.max(0, +$('pts-part').value || 0);
-  state.points = {scheme:sch, participation:part}; log('', 'POINTS_SET', `Points by place: ${sch.join(', ') || 'none'}; per finisher: ${part}`); save(); render(); toast('House points saved');
+  const rest = Math.max(0, +$('pts-rest').value || 0);
+  state.points = {mode, scheme:sch, rest, participation:0}; ui.ptsDraft = false;
+  log('', 'POINTS_SET', pointsDesc()); save(); render(); toast('Scoring saved');
 };
 $('nf-add').onclick = () => { const cur = readNfEditor(); cur.push({label:'', points:0}); renderNfEditor(cur); const ins = $('nf-list').querySelectorAll('.nf-label'); ins[ins.length - 1].focus(); };
 $('nf-save').onclick = () => {
