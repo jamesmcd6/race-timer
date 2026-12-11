@@ -48,6 +48,22 @@ html{overscroll-behavior-y:none}
 .board li b{color:var(--blue);text-align:center}
 .board li.fresh{animation:fresh 1.2s ease-out}
 .board li span small{display:block;color:var(--muted);font-size:12px}
+.avggrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:16px;margin-top:8px}
+.avgcard{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:#fff}
+.avgcard h4{font-family:var(--serif);font-size:18px;color:var(--blue);margin:0 0 2px}
+.avgcard .sub{font-size:12px;color:var(--muted);margin-bottom:8px}
+.bars{display:grid;grid-template-columns:minmax(90px,max-content) 1fr 44px;gap:6px 10px;align-items:center;margin-bottom:10px}
+.bars .lbl{font-size:13px;font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bars .track{position:relative;height:18px}
+.bars .bar{position:absolute;left:0;top:3px;height:12px;background:var(--accent);border-radius:0 4px 4px 0;min-width:2px}
+.bars .ref{position:absolute;top:-3px;bottom:-3px;border-left:2px dashed var(--muted);opacity:.7}
+.bars .val{font-size:13px;font-variant-numeric:tabular-nums;color:var(--ink);text-align:right}
+.bars .row{display:contents}
+.bars .row:hover .bar{background:var(--blue)}
+.reflegend{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;margin-bottom:6px}
+.reflegend i{display:inline-block;width:0;height:12px;border-left:2px dashed var(--muted)}
+.avgcard table.data{font-size:13px}
+.avgcard table.data th,.avgcard table.data td{padding:4px 8px}
 .slot .rtag{display:inline-block;font-size:11px;font-weight:700;background:var(--blue);color:#fff;border-radius:4px;padding:1px 6px;margin-left:6px;font-style:normal}
 .hidden{display:none!important}
 small{color:var(--muted)}
@@ -1673,6 +1689,25 @@ function houseStats(){
   return {list, all};
 }
 const avg = (pts, n) => n ? Math.round(pts / n * 10) / 10 : 0;
+/* One card per race (plus overall): houses ranked by average finishing points, bar chart + table. */
+function avgBoards(hs){
+  const card = (title, items, allFin, allPts) => {
+    const rows = items.filter(x => x.fin).map(x => ({...x, a:avg(x.finPts, x.fin)})).sort((a, b) => b.a - a.a || a.house.localeCompare(b.house));
+    const ref = allFin ? avg(allPts, allFin) : 0;
+    if (!rows.length) return `<div class="avgcard"><h4>${esc(title)}</h4><div class="sub">No finishers yet</div></div>`;
+    const max = Math.max(ref, ...rows.map(r0 => r0.a)) || 1, pc = v => (v / max * 100).toFixed(2) + '%';
+    return `<div class="avgcard"><h4>${esc(title)}</h4><div class="sub">${allFin} runner${allFin === 1 ? '' : 's'} · average ${ref.toFixed(1)} points per runner</div>
+      <div class="reflegend"><i></i>Race average (${ref.toFixed(1)})</div>
+      <div class="bars" role="img" aria-label="${esc(title)}: average points per runner by house, highest first">${rows.map(r0 => `<div class="row" title="${esc(r0.house)}: ${r0.a.toFixed(1)} average · ${r0.finPts} points from ${r0.fin} runner${r0.fin === 1 ? '' : 's'}">
+        <span class="lbl">${esc(r0.house)}</span><span class="track"><span class="bar" style="width:${pc(r0.a)}"></span><span class="ref" style="left:${pc(ref)}"></span></span><span class="val">${r0.a.toFixed(1)}</span></div>`).join('')}</div>
+      <table class="data"><tr><th>House</th><th class="num">Runners</th><th class="num">Points</th><th class="num">Average</th></tr>
+        ${rows.map(r0 => `<tr><td>${esc(r0.house)}</td><td class="num">${r0.fin}</td><td class="num">${r0.finPts}</td><td class="num"><b>${r0.a.toFixed(1)}</b></td></tr>`).join('')}
+        <tr style="border-top:2px solid var(--blue)"><td><b>All houses</b></td><td class="num"><b>${allFin}</b></td><td class="num"><b>${allPts}</b></td><td class="num"><b>${ref.toFixed(1)}</b></td></tr></table></div>`;
+  };
+  const races = CATS.map((c, i) => card(c, hs.list.map(h => ({house:h.house, fin:h.by[i].fin, finPts:h.by[i].finPts})), hs.all.by[i].fin, hs.all.by[i].finPts));
+  const overall = card('All races (overall)', hs.list.map(h => ({house:h.house, fin:h.fin, finPts:h.finPts})), hs.all.fin, hs.all.finPts);
+  return `<div class="avggrid">${races.join('')}${overall}</div>`;
+}
 function housePointsTable(){ return houseStats().list.map(h => ({house:h.house, by:h.by.map(x => x.pts), total:h.total})); }
 function exportWorkbook(cats){
   const sheets = cats.map(c => { const rows = resultsFor(c).rows, n = finCount(rows); return {name:c, rows:[EXPORT_HEAD, ...rows.map(r => rowOut(r, n))]}; });
@@ -2377,8 +2412,7 @@ function renderDash(){
     <div class="scroll"><table class="data">${head('<th class="num">Total</th><th class="num">Entered</th>')}${L.map(h => `<tr><td><b>${esc(h.house)}</b></td>${h.by.map(x => `<td class="num">${x.fin}</td>`).join('')}<td class="num"><b>${h.fin}</b></td><td class="num">${h.entered}</td></tr>`).join('')}
       ${tot(`<td><b>Total</b></td>${hs.all.by.map(x => `<td class="num"><b>${x.fin}</b></td>`).join('')}<td class="num"><b>${hs.all.fin}</b></td><td class="num">${hs.all.entered}</td>`)}</table></div>
     <h3 style="margin-top:16px">Average points per runner</h3>
-    <div class="scroll"><table class="data">${head('<th class="num">Overall</th>')}${L.map(h => `<tr><td><b>${esc(h.house)}</b></td>${h.by.map(x => `<td class="num">${x.fin ? avg(x.finPts, x.fin).toFixed(1) : '–'}</td>`).join('')}<td class="num"><b>${h.fin ? avg(h.finPts, h.fin).toFixed(1) : '–'}</b></td></tr>`).join('')}
-      ${tot(`<td><b>All houses</b></td>${hs.all.by.map(x => `<td class="num"><b>${x.fin ? avg(x.finPts, x.fin).toFixed(1) : '–'}</b></td>`).join('')}<td class="num"><b>${hs.all.fin ? avg(hs.all.finPts, hs.all.fin).toFixed(1) : '–'}</b></td>`)}</table></div>
+    ${avgBoards(hs)}
     <small>Averages use finishing points only (non-finisher reason points are in the totals). A house with fewer, faster runners can top this table while trailing on total points.</small>`
     : '<p class="muted">Houses appear once a register with a House column is loaded.</p>';
   if ($('pts-goto')) $('pts-goto').onclick = e => { e.preventDefault(); ui.view = 'setup'; render(); setTimeout(() => $('pts-save').scrollIntoView({block:'center'}), 50); };
